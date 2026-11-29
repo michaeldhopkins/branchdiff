@@ -326,6 +326,64 @@ mod tests {
     }
 
     #[test]
+    fn current_file_path_with_scroll_offset_past_the_end_reads_the_last_file() {
+        let lines = vec![
+            DiffLine::file_header("file1.rs"),
+            base_line("line1"),
+            DiffLine::file_header("file2.rs"),
+            base_line("line2"),
+        ];
+        let mut app = TestAppBuilder::new().with_lines(lines).build();
+        app.view.scroll_offset = 100;
+
+        assert_eq!(app.current_file_path().as_deref(), Some("file2.rs"));
+    }
+
+    #[test]
+    fn next_file_with_frame_jumps_to_the_next_header_and_resets_sub_row() {
+        let lines = vec![
+            DiffLine::file_header("file1.rs"),
+            base_line("line1"),
+            DiffLine::file_header("file2.rs"),
+            base_line("line2"),
+        ];
+        let mut app = TestAppBuilder::new().with_lines(lines).build();
+        app.view.scroll_offset = 0;
+        app.view.sub_row = 2;
+
+        let ctx = FrameContext::new(&app);
+        app.next_file_with_frame(&ctx);
+
+        assert_eq!(app.view.scroll_offset, 2);
+        assert_eq!(app.view.sub_row, 0);
+    }
+
+    #[test]
+    fn next_file_with_frame_on_an_empty_diff_stays_put() {
+        let mut app = TestAppBuilder::new().build();
+        app.view.sub_row = 2;
+
+        let ctx = FrameContext::new(&app);
+        app.next_file_with_frame(&ctx);
+
+        assert_eq!(app.view.scroll_offset, 0);
+        assert_eq!(app.view.sub_row, 2);
+    }
+
+    #[test]
+    fn prev_file_at_the_first_row_leaves_the_sub_row_alone() {
+        let lines = vec![DiffLine::file_header("file1.rs"), base_line("line1")];
+        let mut app = TestAppBuilder::new().with_lines(lines).build();
+        app.view.scroll_offset = 0;
+        app.view.sub_row = 2;
+
+        app.prev_file();
+
+        assert_eq!(app.view.scroll_offset, 0);
+        assert_eq!(app.view.sub_row, 2);
+    }
+
+    #[test]
     fn test_next_file_empty_lines() {
         let mut app = TestAppBuilder::new().build();
         app.next_file();
