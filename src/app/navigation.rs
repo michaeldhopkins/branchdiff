@@ -617,6 +617,27 @@ mod tests {
     }
 
     #[test]
+    fn scroll_down_with_frame_moves_by_absolute_rows() {
+        let mut app = heights_app(&[1, 3, 1, 1, 1, 1, 1], 3);
+
+        let ctx = FrameContext::new(&app);
+        app.scroll_down_with_frame(3, &ctx);
+
+        assert_eq!(pos(&app), (1, 2));
+    }
+
+    #[test]
+    fn scroll_up_with_frame_moves_by_absolute_rows() {
+        let mut app = heights_app(&[1, 3, 1, 1, 1, 1, 1], 3);
+        app.view.scroll_offset = 2;
+
+        let ctx = FrameContext::new(&app);
+        app.scroll_up_with_frame(2, &ctx);
+
+        assert_eq!(pos(&app), (1, 1));
+    }
+
+    #[test]
     fn test_scroll_down_crosses_item_boundary() {
         let mut app = heights_app(&[1, 3, 1, 1, 1, 1, 1], 3);
         app.scroll_down(1);
