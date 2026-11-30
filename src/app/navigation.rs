@@ -573,6 +573,50 @@ mod tests {
     }
 
     #[test]
+    fn prev_file_with_frame_jumps_to_the_previous_header_and_resets_sub_row() {
+        let lines = vec![
+            DiffLine::file_header("file1.rs"),
+            base_line("line1"),
+            base_line("line2"),
+            DiffLine::file_header("file2.rs"),
+            base_line("line3"),
+        ];
+        let mut app = TestAppBuilder::new().with_lines(lines).build();
+        app.view.scroll_offset = 4;
+        app.view.sub_row = 2;
+
+        let ctx = FrameContext::new(&app);
+        app.prev_file_with_frame(&ctx);
+
+        assert_eq!(pos(&app), (3, 0));
+    }
+
+    #[test]
+    // Without the empty-diff guard, find_prev_file_header indexes past the empty item list and panics.
+    fn prev_file_with_frame_on_an_empty_diff_stays_put_even_past_the_end() {
+        let mut app = TestAppBuilder::new().build();
+        app.view.scroll_offset = 3;
+        app.view.sub_row = 2;
+
+        let ctx = FrameContext::new(&app);
+        app.prev_file_with_frame(&ctx);
+
+        assert_eq!(pos(&app), (3, 2));
+    }
+
+    #[test]
+    fn go_to_bottom_with_frame_moves_the_sub_row_within_the_last_item() {
+        let mut app = heights_app(&[1, 10], 4);
+        app.view.scroll_offset = 1;
+        app.view.sub_row = 0;
+
+        let ctx = FrameContext::new(&app);
+        app.go_to_bottom_with_frame(&ctx);
+
+        assert_eq!(pos(&app), (1, 6), "item unchanged, only the sub row differs");
+    }
+
+    #[test]
     fn test_scroll_down_crosses_item_boundary() {
         let mut app = heights_app(&[1, 3, 1, 1, 1, 1, 1], 3);
         app.scroll_down(1);
