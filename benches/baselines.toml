@@ -11,12 +11,15 @@
 # lowest Criterion estimate seen on the CI runners, which are x86_64 and spawn processes slower than this
 # Mac. It may only go down, like every pin. ref_median_ns stays the Mac figure the perf.toml
 # floors derive from and what a local run is judged on.
-# Only four benches have one (CI_PINNED_BENCHES in tests/perf_rules.rs), and each is at most 6x
+# Only five benches have one (CI_PINNED_BENCHES in tests/perf_rules.rs), and each is at most 6x
 # its ref_median_ns. Evidence, CI runs 43272055235, 41848995611, 41363441341, 40863237322 and
 # 40129949646: html/render/50_lines time in ms 2.34, 3.83, 3.77, 1.71, 3.50 (pin 1.7111);
 # html/render/200_lines 10.27, 14.53, 14.36, 7.57, 15.11 (pin 7.5726); html/render/500_lines 22.01,
 # 31.04, 31.42, 16.66, 32.72 (pin 16.661). refresh/head/500f_25c was added later and its pin, 6.96 s,
-# is its first CI measurement.
+# is its first CI measurement. context_mode/build_context_lines/10k_lines (allocation-bound, so it
+# does not scale with the runner like its CPU-bound siblings) measured, in us, 660.07, 840.57, 523.98,
+# 476.72, 732.56, 732.20 and 743.64 in CI runs 45173945346, 45615145724, 45635431715, 45809496970,
+# 46220045878 and 46224080141 (two measurements): pin 476.72 us against 310.01 us on the reference Mac.
 # These pins are the lowest of several runs on a noisy runner, whose repeat runs of one bench differ by
 # up to 2x. The 2.00x tolerance sits on top of that, so a real slowdown is caught only from about 2x to
 # 4x. refresh/head's pin is one measurement; TODO.md says when it is replaced.
@@ -113,6 +116,7 @@ id = "context_mode/build_context_lines/10k_lines"
 max_blocks = 9089
 max_bytes = 6699336
 ref_median_ns = 310014
+ci_median_ns = 476720
 
 [[bench]]
 id = "update/handle_scroll_input"
