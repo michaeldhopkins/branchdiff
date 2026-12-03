@@ -16,10 +16,12 @@
 # 40129949646: html/render/50_lines time in ms 2.34, 3.83, 3.77, 1.71, 3.50 (pin 1.7111);
 # html/render/200_lines 10.27, 14.53, 14.36, 7.57, 15.11 (pin 7.5726); html/render/500_lines 22.01,
 # 31.04, 31.42, 16.66, 32.72 (pin 16.661). refresh/head/500f_25c was added later and its pin, 6.96 s,
-# is its first CI measurement. context_mode/build_context_lines/10k_lines (allocation-bound, so it
-# does not scale with the runner like its CPU-bound siblings) measured, in us, 660.07, 840.57, 523.98,
-# 476.72, 732.56, 732.20 and 743.64 in CI runs 45173945346, 45615145724, 45635431715, 45809496970,
-# 46220045878 and 46224080141 (two measurements): pin 476.72 us against 310.01 us on the reference Mac.
+# is its first CI measurement. context_mode/build_context_lines/10k_lines was pinned at 476.72 us
+# in 04a89bc9 before build_context_lines_with_mapping was optimized (replacing dense Vec<bool> masks
+# with sorted visible ranges, exact upfront Vec allocation, and inlined DiffLine::clone, cutting
+# allocations from 6.70 MB to 2.13 MB); its ci_median_ns is now tightened to 310014 ns (1.00x
+# ref_median_ns, matching the pre-04a89bc9 effective CI pin; perf_budgets.rs forbids dropping a
+# ci_median_ns once present).
 # These pins are the lowest of several runs on a noisy runner, whose repeat runs of one bench differ by
 # up to 2x. The 2.00x tolerance sits on top of that, so a real slowdown is caught only from about 2x to
 # 4x. refresh/head's pin is one measurement; TODO.md says when it is replaced.
@@ -33,14 +35,14 @@ ref_median_ns = 254
 
 [[bench]]
 id = "frame_context/context/1k_lines"
-max_blocks = 11
-max_bytes = 51096
+max_blocks = 2
+max_bytes = 24544
 ref_median_ns = 4651
 
 [[bench]]
 id = "frame_context/commit_only/1k_lines"
-max_blocks = 11
-max_bytes = 51096
+max_blocks = 2
+max_bytes = 24544
 ref_median_ns = 4484
 
 [[bench]]
@@ -51,14 +53,14 @@ ref_median_ns = 3251
 
 [[bench]]
 id = "frame_context/context/10k_lines"
-max_blocks = 15
-max_bytes = 804456
+max_blocks = 2
+max_bytes = 217504
 ref_median_ns = 38338
 
 [[bench]]
 id = "frame_context/commit_only/10k_lines"
-max_blocks = 15
-max_bytes = 804456
+max_blocks = 2
+max_bytes = 217504
 ref_median_ns = 36959
 
 [[bench]]
@@ -101,22 +103,22 @@ ref_median_ns = 3513
 
 [[bench]]
 id = "view_mode/cycle_view_mode"
-max_blocks = 9108
-max_bytes = 7666880
+max_blocks = 6
+max_bytes = 507496
 ref_median_ns = 390056
 
 [[bench]]
 id = "context_mode/build_context_lines/1k_lines"
-max_blocks = 1041
-max_bytes = 436656
+max_blocks = 1024
+max_bytes = 238072
 ref_median_ns = 31157
 
 [[bench]]
 id = "context_mode/build_context_lines/10k_lines"
-max_blocks = 9089
-max_bytes = 6699336
+max_blocks = 9064
+max_bytes = 2130112
 ref_median_ns = 310014
-ci_median_ns = 476720
+ci_median_ns = 310014
 
 [[bench]]
 id = "update/handle_scroll_input"
