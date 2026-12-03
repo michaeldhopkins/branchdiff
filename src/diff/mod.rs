@@ -101,7 +101,7 @@ impl LineSource {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DiffLine {
     pub source: LineSource,
     pub content: String,
@@ -127,6 +127,31 @@ pub struct DiffLine {
     /// frame — critical for diffs containing very long single lines (e.g.
     /// minified search indexes).
     display_width: usize,
+}
+
+impl Clone for DiffLine {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            source: self.source,
+            content: if self.content.is_empty() { String::new() } else { self.content.clone() },
+            prefix: self.prefix,
+            line_number: self.line_number,
+            old_line_number: self.old_line_number,
+            file_path: self.file_path.clone(),
+            inline_spans: if self.inline_spans.is_empty() {
+                Vec::new()
+            } else {
+                self.inline_spans.clone()
+            },
+            old_content: self.old_content.clone(),
+            change_source: self.change_source,
+            in_current_bookmark: self.in_current_bookmark,
+            block_idx: self.block_idx,
+            move_target: self.move_target.clone(),
+            display_width: self.display_width,
+        }
+    }
 }
 
 impl DiffLine {
@@ -440,6 +465,44 @@ mod tests {
         assert_eq!(line.display_width(), 5 + 4 + 5);
         // Second call returns the same cached value.
         assert_eq!(line.display_width(), 5 + 4 + 5);
+    }
+
+    fn assert_diff_line_eq(left: &DiffLine, right: &DiffLine) {
+        assert_eq!(left.source, right.source);
+        assert_eq!(left.content, right.content);
+        assert_eq!(left.prefix, right.prefix);
+        assert_eq!(left.line_number, right.line_number);
+        assert_eq!(left.old_line_number, right.old_line_number);
+        assert_eq!(left.file_path, right.file_path);
+        assert_eq!(left.inline_spans, right.inline_spans);
+        assert_eq!(left.old_content, right.old_content);
+        assert_eq!(left.change_source, right.change_source);
+        assert_eq!(left.in_current_bookmark, right.in_current_bookmark);
+        assert_eq!(left.block_idx, right.block_idx);
+        assert_eq!(left.move_target, right.move_target);
+        assert_eq!(left.display_width(), right.display_width());
+    }
+
+    #[test]
+    fn test_diff_line_clone_preserves_all_fields() {
+        let empty = DiffLine::new(LineSource::Base, String::new(), ' ', None);
+        assert_diff_line_eq(&empty.clone(), &empty);
+
+        let mut full = DiffLine::new(LineSource::Committed, "hello\tworld".into(), '+', Some(42))
+            .with_old_line_number(7)
+            .with_file_path("src/lib.rs")
+            .with_old_content("old\ttext")
+            .with_change_source(LineSource::Staged);
+        full.inline_spans.push(InlineSpan {
+            text: "hello".into(),
+            source: Some(LineSource::Staged),
+            is_deletion: false,
+        });
+        full.in_current_bookmark = Some(true);
+        full.block_idx = Some(3);
+        full.move_target = Some("other.rs".into());
+
+        assert_diff_line_eq(&full.clone(), &full);
     }
 
     #[test]

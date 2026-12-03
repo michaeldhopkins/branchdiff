@@ -1,5 +1,13 @@
+mod visibility;
+
+use std::ops::Range;
+
 use crate::diff::DiffLine;
 
+use self::visibility::{
+    build_index_mapping, build_items, build_lines_with_mapping, ranges_contain,
+    suppress_unmatched_file_sections, visible_ranges,
+};
 use super::{App, ViewMode};
 
 impl App {
@@ -31,138 +39,40 @@ impl App {
         counts
     }
 
-    /// Compute visibility using a predicate to determine "interesting" lines.
-    /// Lines within CONTEXT_LINES of interesting lines are shown; headers always show.
-    fn compute_visibility_with_predicate(
-        &self,
-        is_interesting: impl Fn(&DiffLine) -> bool,
-    ) -> Vec<bool> {
-        const CONTEXT_LINES: usize = 5;
-
-        let has_comments = !self.view.comments.is_empty();
-        let interesting: Vec<bool> = self
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                line.source.is_header()
-                    || is_interesting(line)
-                    || (has_comments && self.view.comments.for_line(i).is_some())
-            })
-            .collect();
-
-        let mut show = vec![false; self.lines.len()];
-        for (i, &is_interesting) in interesting.iter().enumerate() {
-            if is_interesting {
-                let start = i.saturating_sub(CONTEXT_LINES);
-                let end = (i + CONTEXT_LINES + 1).min(self.lines.len());
-                for item in show.iter_mut().take(end).skip(start) {
-                    *item = true;
-                }
-            }
-        }
-        show
-    }
-
-    /// Compute which original line indices are visible in context mode
-    fn compute_context_visibility(&self) -> Vec<bool> {
-        self.compute_visibility_with_predicate(|line| {
-            line.old_content.is_some() || !line.inline_spans.is_empty() || line.source.is_change()
+    /// Compute sorted, disjoint visible line-index ranges for context mode.
+    fn compute_context_ranges(&self) -> Vec<Range<usize>> {
+        visible_ranges(&self.lines, &self.view.comments, |line| {
+            line.source.is_change() || line.old_content.is_some() || !line.inline_spans.is_empty()
         })
     }
 
-    /// Compute which original line indices are visible in commit-only mode (jj @).
-    /// After the base visibility pass, suppress entire file sections where @
-    /// made no changes — otherwise file headers (always "interesting") would
-    /// pull in context lines for files touched only by earlier stack commits.
-    fn compute_commit_only_visibility(&self) -> Vec<bool> {
-        let mut show = self.compute_visibility_with_predicate(|line| line.is_current_commit());
-
-        let mut file_start: Option<usize> = None;
-        let mut has_commit_lines = false;
-
-        for (i, line) in self.lines.iter().enumerate() {
-            if line.source.is_header() {
-                if let Some(start) = file_start
-                    && !has_commit_lines
-                {
-                    for s in &mut show[start..i] {
-                        *s = false;
-                    }
-                }
-                file_start = Some(i);
-                has_commit_lines = false;
-            } else if line.is_current_commit() {
-                has_commit_lines = true;
-            }
-        }
-        if let Some(start) = file_start
-            && !has_commit_lines
-        {
-            for s in &mut show[start..] {
-                *s = false;
-            }
-        }
-
-        show
+    /// Compute visible line-index ranges for commit-only mode (jj @),
+    /// suppressing file sections where @ made no changes.
+    fn compute_commit_only_ranges(&self) -> Vec<Range<usize>> {
+        let ranges =
+            visible_ranges(&self.lines, &self.view.comments, |line| line.is_current_commit());
+        suppress_unmatched_file_sections(&self.lines, ranges, |line| line.is_current_commit())
     }
 
-    /// Build filtered lines with elided markers for a visibility-based mode.
-    /// Returns (filtered_lines, mapping from filtered index to original index)
-    fn build_lines_with_mapping_from_visibility(
-        &self,
-        show: &[bool],
-    ) -> (Vec<DiffLine>, Vec<Option<usize>>) {
-        // Build result with elided markers between gaps
-        let mut result = Vec::new();
-        let mut index_map = Vec::new(); // Maps filtered index -> original index (None for elided)
-        let mut last_shown: Option<usize> = None;
-
-        for (i, line) in self.lines.iter().enumerate() {
-            if show[i] {
-                // Check if there's a gap since last shown line
-                if let Some(last) = last_shown {
-                    let gap = i - last - 1;
-                    if gap > 0 {
-                        result.push(DiffLine::elided(gap));
-                        index_map.push(None); // Elided marker has no original index
-                    }
-                }
-                result.push(line.clone());
-                index_map.push(Some(i));
-                last_shown = Some(i);
-            }
-        }
-
-        // Handle trailing gap - count elided lines after last shown line
-        if let Some(last) = last_shown {
-            let trailing = self.lines.len().saturating_sub(last + 1);
-            let trailing_hidden: usize = (last + 1..self.lines.len()).filter(|&i| !show[i]).count();
-            if trailing_hidden > 0 && trailing > 0 {
-                result.push(DiffLine::elided(trailing_hidden));
-                index_map.push(None);
-            }
-        }
-
-        (result, index_map)
+    /// Compute visible line-index ranges for bookmark-only mode (jj).
+    fn compute_bookmark_only_ranges(&self) -> Vec<Range<usize>> {
+        let ranges =
+            visible_ranges(&self.lines, &self.view.comments, |line| line.is_current_bookmark());
+        suppress_unmatched_file_sections(&self.lines, ranges, |line| line.is_current_bookmark())
     }
 
     /// Build filtered lines with elided markers for context mode
     pub fn build_context_lines_with_mapping(&self) -> (Vec<DiffLine>, Vec<Option<usize>>) {
-        let show = self.compute_context_visibility();
-        self.build_lines_with_mapping_from_visibility(&show)
+        let ranges = self.compute_context_ranges();
+        build_lines_with_mapping(&self.lines, &ranges)
     }
 
-    /// Build filtered lines with elided markers for commit-only mode
-    fn build_commit_only_lines_with_mapping(&self) -> (Vec<DiffLine>, Vec<Option<usize>>) {
-        let show = self.compute_commit_only_visibility();
-        self.build_lines_with_mapping_from_visibility(&show)
-    }
-
-    /// Build filtered lines with elided markers for bookmark-only mode
-    fn build_bookmark_only_lines_with_mapping(&self) -> (Vec<DiffLine>, Vec<Option<usize>>) {
-        let show = self.compute_bookmark_only_visibility();
-        self.build_lines_with_mapping_from_visibility(&show)
+    fn current_mode_ranges(&self) -> Vec<Range<usize>> {
+        match self.view.view_mode {
+            ViewMode::Context => self.compute_context_ranges(),
+            ViewMode::BookmarkOnly => self.compute_bookmark_only_ranges(),
+            _ => self.compute_commit_only_ranges(),
+        }
     }
 
     /// Compute displayable items as indices (more efficient than cloning lines)
@@ -181,92 +91,26 @@ impl App {
         (0..self.lines.len()).map(super::DisplayableItem::Line).collect()
     }
 
-    /// Build displayable items from a visibility array, inserting Elided markers for gaps
-    fn build_items_from_visibility(&self, show: &[bool]) -> Vec<super::DisplayableItem> {
-        use super::DisplayableItem;
-
-        let mut result = Vec::new();
-        let mut last_shown: Option<usize> = None;
-
-        for (i, &is_shown) in show.iter().enumerate() {
-            if is_shown {
-                if let Some(last) = last_shown {
-                    let gap = i - last - 1;
-                    if gap > 0 {
-                        result.push(DisplayableItem::Elided(gap));
-                    }
-                } else if i > 0 {
-                    result.push(DisplayableItem::Elided(i));
-                }
-                result.push(DisplayableItem::Line(i));
-                last_shown = Some(i);
-            }
-        }
-
-        if let Some(last) = last_shown {
-            let trailing_hidden: usize = (last + 1..self.lines.len()).filter(|&i| !show[i]).count();
-            if trailing_hidden > 0 {
-                result.push(DisplayableItem::Elided(trailing_hidden));
-            }
-        }
-
-        result
-    }
-
     /// Context mode: show context around changes with Elided markers
     fn compute_context_items(&self) -> Vec<super::DisplayableItem> {
-        let show = self.compute_context_visibility();
-        self.build_items_from_visibility(&show)
+        let ranges = self.compute_context_ranges();
+        build_items(self.lines.len(), &ranges)
     }
 
     /// Commit-only mode (jj): show only current commit changes with context
     fn compute_commit_only_items(&self) -> Vec<super::DisplayableItem> {
-        let show = self.compute_commit_only_visibility();
-        let items = self.build_items_from_visibility(&show);
+        let ranges = self.compute_commit_only_ranges();
+        let items = build_items(self.lines.len(), &ranges);
         if items.is_empty() {
             return vec![super::DisplayableItem::Message("No changes in current commit (@)")];
         }
         items
     }
 
-    /// Compute which line indices are visible in bookmark-only mode (jj).
-    /// Similar to commit-only but uses `is_current_bookmark()` as the predicate.
-    fn compute_bookmark_only_visibility(&self) -> Vec<bool> {
-        let mut show = self.compute_visibility_with_predicate(|line| line.is_current_bookmark());
-
-        let mut file_start: Option<usize> = None;
-        let mut has_bookmark_lines = false;
-
-        for (i, line) in self.lines.iter().enumerate() {
-            if line.source.is_header() {
-                if let Some(start) = file_start
-                    && !has_bookmark_lines
-                {
-                    for s in &mut show[start..i] {
-                        *s = false;
-                    }
-                }
-                file_start = Some(i);
-                has_bookmark_lines = false;
-            } else if line.is_current_bookmark() {
-                has_bookmark_lines = true;
-            }
-        }
-        if let Some(start) = file_start
-            && !has_bookmark_lines
-        {
-            for s in &mut show[start..] {
-                *s = false;
-            }
-        }
-
-        show
-    }
-
     /// Bookmark-only mode (jj): show only current bookmark's changes with context
     fn compute_bookmark_only_items(&self) -> Vec<super::DisplayableItem> {
-        let show = self.compute_bookmark_only_visibility();
-        let items = self.build_items_from_visibility(&show);
+        let ranges = self.compute_bookmark_only_ranges();
+        let items = build_items(self.lines.len(), &ranges);
         if items.is_empty() {
             return vec![super::DisplayableItem::Message("No changes in current bookmark")];
         }
@@ -378,11 +222,8 @@ impl App {
                 }
             }
             ViewMode::Context | ViewMode::CommitOnly | ViewMode::BookmarkOnly => {
-                let (_, index_map) = match self.view.view_mode {
-                    ViewMode::Context => self.build_context_lines_with_mapping(),
-                    ViewMode::BookmarkOnly => self.build_bookmark_only_lines_with_mapping(),
-                    _ => self.build_commit_only_lines_with_mapping(),
-                };
+                let ranges = self.current_mode_ranges();
+                let index_map = build_index_mapping(self.lines.len(), &ranges);
                 if target_pos < index_map.len() {
                     if let Some(idx) = index_map[target_pos] {
                         return Some(idx);
@@ -407,18 +248,10 @@ impl App {
         match self.view.view_mode {
             ViewMode::Full => original_idx.min(self.lines.len().saturating_sub(1)),
             ViewMode::Context | ViewMode::CommitOnly | ViewMode::BookmarkOnly => {
-                let (_, index_map) = match self.view.view_mode {
-                    ViewMode::Context => self.build_context_lines_with_mapping(),
-                    ViewMode::BookmarkOnly => self.build_bookmark_only_lines_with_mapping(),
-                    _ => self.build_commit_only_lines_with_mapping(),
-                };
-                let visibility = match self.view.view_mode {
-                    ViewMode::Context => self.compute_context_visibility(),
-                    ViewMode::BookmarkOnly => self.compute_bookmark_only_visibility(),
-                    _ => self.compute_commit_only_visibility(),
-                };
+                let ranges = self.current_mode_ranges();
+                let index_map = build_index_mapping(self.lines.len(), &ranges);
 
-                if original_idx < visibility.len() && visibility[original_idx] {
+                if ranges_contain(&ranges, original_idx) {
                     for (pos, mapped_idx) in index_map.iter().enumerate() {
                         if *mapped_idx == Some(original_idx) {
                             return pos;

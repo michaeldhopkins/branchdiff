@@ -10,7 +10,6 @@ untriaged_exclude_re = 14
 [rust_pinned]
 "src/app/mod.rs" = 621
 "src/app/selection.rs" = 772
-"src/app/view_mode.rs" = 447
 "src/diff/algorithm.rs" = 437
 "src/main.rs" = 1089
 "src/ui/diff_view.rs" = 942
