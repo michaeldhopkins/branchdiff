@@ -146,23 +146,16 @@ their own test modules, so `--lib` alone (the config until 2026-09-27) reported
 every mutant in them as missed. The PTY integration target stays out: it runs
 the installed binary, so it tests whatever `cargo install` last put on `PATH`.
 
-**Per change** (`.github/workflows/mutants.yml`, not gating): every PR and push
-to `main` runs `--in-diff` over the changed code, skipped with a warning above
-16 selected mutants; each push to `main` also runs one **rotating slice**,
-`--shard $((run_number % 220))/220`. The workflow installs a pinned jj, because
-73 tests in `src/vcs/jj.rs` return early without it and their mutants would
-come back missed, and sets `JJ_USER`/`JJ_EMAIL`: with no jj identity (an
-empty `JJ_CONFIG` and `HOME`, as on a runner) ten of those tests fail, the
-baseline fails, and cargo-mutants exits 4 having tested nothing. Keep the
-pinned `JJ_VERSION` and identity in sync with `ci.yml`. There is no whole-tree
-sweep.
-
-**Choosing N (2026-09-27).** The tree has 3,124 mutants. Slice `0/100` (32
-mutants) took **23 min** at `-j2` with other builds loading the machine
-(load average 25-55): ~43 s per mutant, the unit suite's 20 s stretched to ~90 s
-per run by contention. Ten minutes is ~14 mutants, so N = 220. CI's runner is
-uncontended but single-job, so re-measure from the slice job's timings once a
-few have run, and adjust N if slices finish far from ten minutes.
+**Per release, not per push.** No CI job runs mutation testing: the
+`mutants.yml` workflow and its rotating slice are retired, and old code is not
+swept. Before each push to `main`, run `--in-diff` over the release's changed
+code (command below); a MISSED mutant blocks the release until a test kills it
+or `tests/mutants_triage.toml` records why it is equivalent. The verdict comes
+from `scripts/mutants-run.sh`, which reads `mutants.out/missed.txt` rather than
+the exit status. Mutants need `jj` on `PATH` and a jj identity (`JJ_USER`,
+`JJ_EMAIL`, as `ci.yml` sets): 73 tests in `src/vcs/jj.rs` return early without
+jj, and with no identity (an empty `JJ_CONFIG` and `HOME`) ten of them fail, the
+baseline fails, and cargo-mutants exits 4 having tested nothing.
 
 **Slice 0 findings (2026-09-27): 0 caught, 28 missed, 4 unviable** — the slice
 was all `src/main.rs` process-edge code, none of it unit-tested. Resolved:

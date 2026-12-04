@@ -58,13 +58,11 @@ fn alloc_ci_job_is_bounded_and_pins_the_toolchain() {
 fn ci_installs_pinned_jj_and_runs_perf_rules() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ci = read(&root.join(".github/workflows/ci.yml"));
-    let mutants = read(&root.join(".github/workflows/mutants.yml"));
 
     for env_line in
         ["JJ_VERSION: v0.45.1", "JJ_USER: branchdiff-ci", "JJ_EMAIL: ci@example.invalid"]
     {
-        assert!(mutants.contains(env_line), "mutants.yml missing {env_line}");
-        assert!(ci.contains(env_line), "ci.yml must set {env_line} matching mutants.yml");
+        assert!(ci.contains(env_line), "ci.yml must set {env_line}");
     }
     assert!(ci.contains("fetch-depth: 0"), "ci.yml must checkout full history for origin/main");
     assert!(
@@ -87,15 +85,21 @@ fn ci_installs_pinned_jj_and_runs_perf_rules() {
         !ci.contains("git merge-base"),
         "ci.yml must not duplicate baseline merge-base resolution in shell; surface.rs computes it in Rust"
     );
-    assert!(
-        mutants.lines().any(|line| line.trim() == "concurrency:")
-            && mutants.contains("group: mutants-${{ github.ref }}")
-            && mutants.contains("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}"),
-        "mutants.yml must define a concurrency group that cancels in-progress runs off main"
-    );
-    assert!(
-        !mutants.contains("ci.yml does not install jj")
-            && !mutants.contains("it never installs jj"),
-        "mutants.yml must not claim ci.yml never installs jj"
-    );
+}
+
+#[test]
+fn no_workflow_runs_mutation_testing() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflows = root.join(".github/workflows");
+    let entries = std::fs::read_dir(&workflows).expect("workflows dir");
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let body = read(&path);
+        assert!(
+            !body.contains("cargo mutants") && !body.contains("mutants-run.sh"),
+            "{} runs mutation testing; it belongs in the pre-release check, never in CI",
+            path.display()
+        );
+    }
+    assert!(!workflows.join("mutants.yml").exists(), "mutants.yml is retired");
 }

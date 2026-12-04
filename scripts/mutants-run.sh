@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Run `cargo mutants` for mutants.yml under a wall-clock budget, and decide the job's verdict from
+# Run `cargo mutants` for the pre-release check under a wall-clock budget, and decide the job's verdict from
 # mutants.out/missed.txt rather than from cargo-mutants' exit status.
 #
 # Usage: scripts/mutants-run.sh [cargo-mutants args...]
