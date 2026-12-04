@@ -316,21 +316,3 @@ fn a_ci_pin_passes_a_slow_runner_bench_that_the_mac_pin_fails() {
     pin.insert("b4".to_string(), 3_500);
     assert!(violations(&pin, &got).is_empty());
 }
-
-/// One shared-runner outlier must not fail CI: 2.25x and 2.01x readings on
-/// two benches broke a push whose diff touched no bench or pin. A regression
-/// shows in a fresh measurement too, so the comparison is retried once on new
-/// bench data, and fails only when both measurements are out.
-#[test]
-fn ci_retries_the_wall_comparison_once_on_a_fresh_bench_run() {
-    let ci = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/.github/workflows/ci.yml"))
-        .expect("read ci.yml");
-    let step = ci
-        .split("- name: wall medians against their pins")
-        .nth(1)
-        .and_then(|rest| rest.split("\n      - ").next())
-        .expect("wall comparison step");
-    assert_eq!(step.matches("--test wall_medians").count(), 2, "compare, then compare again");
-    assert!(step.contains("--bench performance"), "the retry must measure again");
-    assert!(step.contains("||"), "the retry runs only after a failed comparison");
-}

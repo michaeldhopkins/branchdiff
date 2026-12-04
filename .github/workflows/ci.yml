@@ -91,12 +91,7 @@ jobs:
         env:
           PERF_WALL_CHECK: "1"
           PERF_WALL_PINS: "ci"
-        run: |
-          cargo test --locked --test wall_medians || {
-            echo "::warning::wall medians out of tolerance; measuring again"
-            cargo bench --locked --bench performance -- --noplot
-            cargo test --locked --test wall_medians
-          }
+        run: cargo test --locked --test wall_medians
 
       - uses: taiki-e/install-action@cargo-deny
 
