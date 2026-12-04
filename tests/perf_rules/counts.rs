@@ -421,13 +421,39 @@ fn write_jj_config(home: &Path) -> PathBuf {
 
 fn resolve_binary(name: &str) -> PathBuf {
     let path_var = std::env::var_os("PATH").expect("PATH");
-    for dir in std::env::split_paths(&path_var) {
+    resolve_binary_in(name, &path_var, &mise_which)
+}
+
+fn resolve_binary_in(
+    name: &str,
+    path_var: &std::ffi::OsStr,
+    managed: &dyn Fn(&str) -> Option<PathBuf>,
+) -> PathBuf {
+    for dir in std::env::split_paths(path_var) {
         let candidate = dir.join(name);
-        if candidate.is_file() {
-            return candidate.canonicalize().unwrap_or(candidate);
+        if !candidate.is_file() {
+            continue;
+        }
+        let real = candidate.canonicalize().unwrap_or_else(|_| candidate.clone());
+        // A mise shim is a symlink to `mise` itself; exec'ing that under the
+        // stub's empty HOME runs `mise <args>`, not the tool.
+        if real.file_name().is_some_and(|file| file == name) {
+            return real;
+        }
+        if let Some(path) = managed(name) {
+            return path.canonicalize().unwrap_or(path);
         }
     }
-    panic!("binary `{name}` not found on PATH");
+    panic!("binary `{name}` not found on PATH (or a shim `mise which` cannot resolve)");
+}
+
+fn mise_which(name: &str) -> Option<PathBuf> {
+    let output = Command::new("mise").args(["which", name]).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    path.is_file().then_some(path)
 }
 
 const GENERIC_STUB_NAMES: &[&str] = &[
@@ -763,4 +789,33 @@ fn counted_children_run_without_controlling_tty_and_never_spawn_tput() {
         "injected COLUMNS/LINES benchmark spawned unexpected program(s)"
     );
     assert_eq!(count_spawns(&counts), 61);
+}
+
+#[test]
+fn a_mise_shim_resolves_to_the_managed_tool_not_to_mise_itself() {
+    let dir = TempDir::new().expect("dir");
+    let mise = dir.path().join("mise");
+    fs::write(&mise, "#!/bin/sh\n").expect("mise");
+    set_executable(&mise);
+    let shims = dir.path().join("shims");
+    fs::create_dir(&shims).expect("shims");
+    symlink(&mise, shims.join("jj")).expect("shim");
+    let managed = dir.path().join("managed-jj");
+    fs::write(&managed, "#!/bin/sh\n").expect("managed");
+    set_executable(&managed);
+
+    let lookup = |name: &str| (name == "jj").then(|| managed.clone());
+    let resolved = resolve_binary_in("jj", shims.as_os_str(), &lookup);
+    assert_eq!(resolved, managed.canonicalize().expect("canonical"));
+}
+
+#[test]
+fn a_plain_binary_resolves_without_asking_mise() {
+    let dir = TempDir::new().expect("dir");
+    let real = dir.path().join("jj");
+    fs::write(&real, "#!/bin/sh\n").expect("jj");
+    set_executable(&real);
+    let refuse = |_: &str| -> Option<PathBuf> { panic!("mise consulted for a plain binary") };
+    let resolved = resolve_binary_in("jj", dir.path().as_os_str(), &refuse);
+    assert_eq!(resolved, real.canonicalize().expect("canonical"));
 }
