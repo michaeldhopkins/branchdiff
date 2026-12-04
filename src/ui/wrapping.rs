@@ -116,6 +116,8 @@ fn sanitize_for_display(s: &str) -> Option<String> {
 fn display_width_split(s: &str, max_width: usize) -> usize {
     let mut width = 0;
     for (i, ch) in s.char_indices() {
+        #[cfg(test)]
+        tests::CHARS_EXAMINED.with(|count| count.set(count.get() + 1));
         let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
         if width + cw > max_width {
             return i;
@@ -456,39 +458,49 @@ mod tests {
         assert_eq!(lines.len(), 5);
     }
 
+    thread_local! {
+        pub(super) static CHARS_EXAMINED: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
+    }
+
     #[test]
     fn test_wrap_content_deep_skip_is_not_quadratic() {
-        use std::time::Instant;
-
-        // Ratio against a shallow skip (stable across machines): a quadratic
-        // per-row rescan makes the deep case orders of magnitude slower.
+        // Counts characters the width scan looks at instead of timing it, so
+        // runner speed cannot matter. Each character is examined once, plus one
+        // overflow character per row; a per-row rescan of the remaining text
+        // would examine rows * length / 2 (about 3 billion here).
         let content = "a".repeat(256 * 1024); // ~26k rows at width 10
+        let width = 10;
+        let rows = content.len() / width + 1;
         let run = |skip: usize| {
-            let t = Instant::now();
-            for _ in 0..3 {
-                let spans = vec![Span::styled(content.clone(), Style::default())];
-                let (lines, _) = wrap_content(
-                    spans,
-                    &content,
-                    "  ".to_string(),
-                    "+ ".to_string(),
-                    Style::default(),
-                    10,
-                    6,
-                    skip,
-                    40,
-                );
-                std::hint::black_box(&lines);
-            }
-            t.elapsed()
+            CHARS_EXAMINED.with(|count| count.set(0));
+            let spans = vec![Span::styled(content.clone(), Style::default())];
+            let (lines, _) = wrap_content(
+                spans,
+                &content,
+                "  ".to_string(),
+                "+ ".to_string(),
+                Style::default(),
+                width,
+                6,
+                skip,
+                40,
+            );
+            assert_eq!(lines.len(), 40, "skip {skip} must still fill the viewport");
+            CHARS_EXAMINED.with(std::cell::Cell::get)
         };
 
         let shallow = run(0);
         let deep = run(20_000);
+        assert!(shallow <= 40 * (width + 1), "shallow scan examined {shallow} characters");
         assert!(
-            deep < shallow * 8,
-            "deep skip {deep:?} should stay within 8x of shallow {shallow:?} \
-             (a quadratic per-row rescan would be orders of magnitude slower)"
+            deep >= 20_000 * width,
+            "deep scan examined {deep}: it must advance past the skipped rows"
+        );
+        assert!(
+            deep <= content.len() + rows,
+            "deep skip examined {deep} characters for {} of content: a per-row rescan",
+            content.len()
         );
     }
 
