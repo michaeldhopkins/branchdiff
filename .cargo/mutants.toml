@@ -1,4 +1,6 @@
 # cargo-mutants configuration.
+# local-mutants: audited 2026-11-24 (D6176)
+# reviewed-safe: src/main.rs::run_external | spawns cmd.program field; body replacement skips spawn and tests never invoke it against real editor
 #
 # Run the lib and bin unit tests only (the same set CI's test step runs). The
 # integration tests spawn `branchdiff` from PATH (tests/integration/main.rs), so
