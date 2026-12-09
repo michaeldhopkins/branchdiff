@@ -4,7 +4,8 @@
 //! Quick run: cargo bench -- --quick
 //! Single benchmark: cargo bench frame_context
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 use std::time::Duration;
 
 use branchdiff::app::{App, FrameContext, ViewMode};

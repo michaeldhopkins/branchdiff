@@ -50,10 +50,10 @@ toml = "1"
 # each file's count; a text scan is fooled by strings and comments. `span-locations` gives it
 # exact line spans.
 proc-macro2 = { version = "1", features = ["span-locations"] }
-syn = { version = "2", features = ["full", "visit"] }
+syn = { version = "3", features = ["full", "visit"] }
 assert_cmd = "2"
 predicates = "3"
-criterion = { version = "0.5", features = ["html_reports"] }
+criterion = { version = "0.8", features = ["html_reports"] }
 # Heap allocation counts for benches/alloc.rs. Testing mode, so the run prints
 # totals and does not write a dhat-heap.json beside the tree.
 dhat = "0.3"
@@ -64,7 +64,7 @@ vt100 = "0.15"
 insta = "1.40"
 
 # Asset generation (man pages, shell completions)
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 clap_complete = "4"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
