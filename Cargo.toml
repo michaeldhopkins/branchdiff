@@ -46,11 +46,6 @@ proptest = "1.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
-# syn + proc-macro2: tests/file_length.rs parses the crate's own source to leave tests out of
-# each file's count; a text scan is fooled by strings and comments. `span-locations` gives it
-# exact line spans.
-proc-macro2 = { version = "1", features = ["span-locations"] }
-syn = { version = "3", features = ["full", "visit"] }
 assert_cmd = "2"
 predicates = "3"
 criterion = { version = "0.8", features = ["html_reports"] }
