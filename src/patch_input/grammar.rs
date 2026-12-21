@@ -30,7 +30,7 @@ impl HunkState {
 
     /// Body lines the hunk header promised but the input did not deliver.
     pub(super) fn missing_lines(&self) -> usize {
-        self.old_left + self.new_left
+        self.old_left.saturating_add(self.new_left)
     }
 }
 
@@ -40,6 +40,36 @@ pub(super) struct HunkHeader {
     old_count: usize,
     new_start: usize,
     new_count: usize,
+}
+
+impl HunkHeader {
+    /// Refuse headers whose numbers cannot be real: a count the remaining
+    /// input could never deliver, or a start so large that `start + count`
+    /// overflows. The message names the offending header line.
+    pub(super) fn validate(&self, lines_left: usize, raw: &str) -> Result<(), String> {
+        for (side, start, count) in
+            [("old", self.old_start, self.old_count), ("new", self.new_start, self.new_count)]
+        {
+            if start.checked_add(count).is_none() {
+                return Err(format!(
+                    "impossible hunk header: {side} start {start} plus count {count} \
+                     overflows a line number: {raw}"
+                ));
+            }
+            if count > lines_left {
+                return Err(format!(
+                    "impossible hunk header: {side} count {count} cannot fit in the {lines_left} \
+                     lines after it in the patch: {raw}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Step a hunk's line counter, refusing rather than overflowing.
+fn bump(current: usize, line_no: usize) -> Result<usize, PatchError> {
+    current.checked_add(1).ok_or_else(|| PatchError::at(line_no, "hunk line number overflow"))
 }
 
 /// Read one hunk body line into a `DiffLine`, updating the hunk counters.
@@ -59,8 +89,8 @@ pub(super) fn classify_body_line(
             h.old_left -= 1;
             h.new_left -= 1;
             let (old, new) = (h.old_line, h.new_line);
-            h.old_line += 1;
-            h.new_line += 1;
+            h.old_line = bump(h.old_line, line_no)?;
+            h.new_line = bump(h.new_line, line_no)?;
             let content = raw.get(1..).unwrap_or_default();
             Ok(Some(
                 DiffLine::new(LineSource::Base, content.to_string(), ' ', Some(new))
@@ -73,7 +103,7 @@ pub(super) fn classify_body_line(
             }
             h.old_left -= 1;
             let old = h.old_line;
-            h.old_line += 1;
+            h.old_line = bump(h.old_line, line_no)?;
             Ok(Some(
                 DiffLine::new(LineSource::DeletedBase, raw[1..].to_string(), '-', None)
                     .with_old_line_number(old),
@@ -85,7 +115,7 @@ pub(super) fn classify_body_line(
             }
             h.new_left -= 1;
             let new = h.new_line;
-            h.new_line += 1;
+            h.new_line = bump(h.new_line, line_no)?;
             Ok(Some(DiffLine::new(LineSource::Committed, raw[1..].to_string(), '+', Some(new))))
         }
         Some('\\') => Ok(None),

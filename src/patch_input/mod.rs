@@ -109,6 +109,7 @@ pub fn parse_patch(text: &str) -> Result<ParsedPatch, PatchError> {
     let mut hunk: Option<HunkState> = None;
     let mut binary_skip = false;
     let mut last_line = 0usize;
+    let line_count = text.lines().count();
 
     for (idx, raw) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -139,6 +140,12 @@ pub fn parse_patch(text: &str) -> Result<ParsedPatch, PatchError> {
             continue;
         }
 
+        // A hunk whose counts are spent: a body-prefixed line here exceeds
+        // them (file and hunk headers below still start the next section).
+        if let Some(err) = spent_hunk_line(hunk.as_ref(), raw, line_no) {
+            return Err(err);
+        }
+
         if let Some(paths) = parse_diff_git_line(raw) {
             push_file(&mut current, &mut files);
             current = Some(FileState::git(paths));
@@ -156,14 +163,7 @@ pub fn parse_patch(text: &str) -> Result<ParsedPatch, PatchError> {
         }
 
         if raw.starts_with("@@") {
-            let Some(header) = parse_hunk_header(raw) else {
-                return Err(PatchError::at(line_no, format!("malformed hunk header: {raw}")));
-            };
-            let Some(c) = current.as_mut() else {
-                return Err(PatchError::at(line_no, "hunk header before any file header"));
-            };
-            c.note_hunk_started();
-            hunk = Some(HunkState::new(header));
+            hunk = Some(open_hunk(raw, line_no, line_count, &mut current)?);
             continue;
         }
 
@@ -205,6 +205,49 @@ pub fn parse_patch(text: &str) -> Result<ParsedPatch, PatchError> {
     Ok(ParsedPatch { files, lines })
 }
 
+/// Parse and validate a `@@` hunk header line, opening it on the current file.
+///
+/// Headers whose numbers cannot be real — a count the remaining input could
+/// never deliver, or a start so large that `start + count` overflows — are
+/// refused here, so hostile numbers can never reach the hunk counters.
+fn open_hunk(
+    raw: &str,
+    line_no: usize,
+    line_count: usize,
+    current: &mut Option<FileState>,
+) -> Result<HunkState, PatchError> {
+    let Some(header) = parse_hunk_header(raw) else {
+        return Err(PatchError::at(line_no, format!("malformed hunk header: {raw}")));
+    };
+    if let Err(message) = header.validate(line_count.saturating_sub(line_no), raw) {
+        return Err(PatchError::at(line_no, message));
+    }
+    let Some(c) = current.as_mut() else {
+        return Err(PatchError::at(line_no, "hunk header before any file header"));
+    };
+    c.note_hunk_started();
+    Ok(HunkState::new(header))
+}
+
+/// A body-prefixed line after a hunk's counts are spent: it exceeds them.
+///
+/// `---` and `+++` markers may still open the next file, so they pass through.
+fn spent_hunk_line(hunk: Option<&HunkState>, raw: &str, line_no: usize) -> Option<PatchError> {
+    if !hunk.is_some_and(HunkState::complete) {
+        return None;
+    }
+    if parse_marker_line(raw, "---").is_some() || parse_marker_line(raw, "+++").is_some() {
+        return None;
+    }
+    let what = match raw.chars().next() {
+        Some(' ') => "context line",
+        Some('-') => "deletion",
+        Some('+') => "addition",
+        _ => return None,
+    };
+    Some(PatchError::at(line_no, format!("{what} exceeds the hunk's line counts")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +258,15 @@ mod tests {
             .iter()
             .filter(|l| l.source != LineSource::FileHeader)
             .map(|l| (l.prefix, l.content.clone()))
+            .collect()
+    }
+
+    /// (prefix, content, old line, new line) for a file's non-header lines.
+    fn body_with_numbers(lines: &[DiffLine]) -> Vec<(char, String, Option<usize>, Option<usize>)> {
+        lines
+            .iter()
+            .filter(|l| l.source != LineSource::FileHeader)
+            .map(|l| (l.prefix, l.content.clone(), l.old_line(), l.line_number))
             .collect()
     }
 
@@ -472,6 +524,49 @@ mod tests {
     }
 
     #[test]
+    fn hostile_hunk_header_numbers_are_refused_with_a_line_number() {
+        // A start at usize::MAX: start + count overflows on the first body line.
+        let err = parse_patch(
+            "--- a/x\n+++ b/x\n@@ -18446744073709551615 +18446744073709551615 @@\n-x\n",
+        )
+        .unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        assert!(err.message.contains("impossible hunk header"), "{err}");
+
+        // Counts at usize::MAX: no input could ever deliver them.
+        let err = parse_patch(
+            "--- a/x\n+++ b/x\n@@ -1,18446744073709551615 +1,18446744073709551615 @@\n-a\n",
+        )
+        .unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        assert!(err.message.contains("impossible hunk header"), "{err}");
+
+        // A start + count that overflows by exactly one.
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -18446744073709551614,2 +1,2 @@\n-x\n-y\n")
+            .unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        assert!(err.message.contains("impossible hunk header"), "{err}");
+
+        // A count larger than the whole input, with no overflow at all.
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1,5 +1,5 @@\n-a\n+b\n").unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        assert!(err.message.contains("impossible hunk header"), "{err}");
+    }
+
+    #[test]
+    fn a_body_line_beyond_a_zero_count_hunk_exceeds_its_counts() {
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -0,0 +0,0 @@\n+x\n").unwrap_err();
+        assert_eq!(err.line, Some(4), "{err}");
+        assert!(err.message.contains("addition exceeds"), "{err}");
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -0,0 +0,0 @@\n-x\n").unwrap_err();
+        assert_eq!(err.line, Some(4), "{err}");
+        assert!(err.message.contains("deletion exceeds"), "{err}");
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -0,0 +0,0 @@\n\x20x\n").unwrap_err();
+        assert_eq!(err.line, Some(4), "{err}");
+        assert!(err.message.contains("context line exceeds"), "{err}");
+    }
+
+    #[test]
     fn an_unrecognized_header_line_is_an_error() {
         let err = parse_patch("diff --git a/x b/x\nfrobnicate yes\n").unwrap_err();
         assert_eq!(err.line, Some(2), "{err}");
@@ -511,36 +606,47 @@ mod tests {
         assert!(err.message.contains("missing.diff"), "{err}");
     }
 
-    /// The expected (prefix, content) pairs a set of DiffLines yields after a
-    /// round trip through `crate::patch::generate_patch` — mirroring its
-    /// mapping (a modified line becomes `-old` then `+new`; header, canceled
-    /// and elided lines are skipped) and its hunk inclusion rule (a line
-    /// survives only as a change or within 3 lines of one).
-    fn expected_round_trip(lines: &[DiffLine]) -> Vec<(char, String)> {
-        let mut patch_lines: Vec<(char, String)> = Vec::new();
+    /// The expected (prefix, content, old line, new line) tuples a set of
+    /// DiffLines yields after a round trip through `crate::patch::generate_patch`
+    /// — mirroring its mapping (a modified line becomes `-old` then `+new`;
+    /// header, canceled and elided lines are skipped) and its hunk inclusion
+    /// rule (a line survives only as a change or within 3 lines of one). The
+    /// line numbers mirror the running counters the generator assigns to its
+    /// patch lines, which its hunk headers then preserve.
+    fn expected_round_trip(
+        lines: &[DiffLine],
+    ) -> Vec<(char, String, Option<usize>, Option<usize>)> {
+        let mut patch_lines: Vec<(char, String, Option<usize>, Option<usize>)> = Vec::new();
+        let (mut old_num, mut new_num) = (0usize, 0usize);
         for line in lines {
             match line.source {
                 LineSource::Base => {
                     if let Some(old) = &line.old_content {
-                        patch_lines.push(('-', old.trim_end().to_string()));
-                        patch_lines.push(('+', line.content.clone()));
+                        old_num += 1;
+                        new_num += 1;
+                        patch_lines.push(('-', old.trim_end().to_string(), Some(old_num), None));
+                        patch_lines.push(('+', line.content.clone(), None, Some(new_num)));
                     } else {
-                        patch_lines.push((' ', line.content.clone()));
+                        old_num += 1;
+                        new_num += 1;
+                        patch_lines.push((' ', line.content.clone(), Some(old_num), Some(new_num)));
                     }
                 }
                 LineSource::Committed | LineSource::Staged | LineSource::Unstaged => {
-                    patch_lines.push(('+', line.content.clone()));
+                    new_num += 1;
+                    patch_lines.push(('+', line.content.clone(), None, Some(new_num)));
                 }
                 LineSource::DeletedBase
                 | LineSource::DeletedCommitted
                 | LineSource::DeletedStaged => {
-                    patch_lines.push(('-', line.content.clone()));
+                    old_num += 1;
+                    patch_lines.push(('-', line.content.clone(), Some(old_num), None));
                 }
                 _ => {}
             }
         }
 
-        let is_change = |p: &(char, String)| p.0 == '+' || p.0 == '-';
+        let is_change = |p: &(char, String, Option<usize>, Option<usize>)| p.0 == '+' || p.0 == '-';
         let mut included = vec![false; patch_lines.len()];
         for (i, p) in patch_lines.iter().enumerate() {
             if is_change(p) {
@@ -658,7 +764,7 @@ mod tests {
             match parse_patch(&patch) {
                 Ok(parsed) => {
                     proptest::prop_assert_eq!(parsed.files.len(), 1, "patch: {}", patch);
-                    let got = body(&parsed.files[0].lines);
+                    let got = body_with_numbers(&parsed.files[0].lines);
                     proptest::prop_assert_eq!(got, expected, "patch: {}", patch);
                 }
                 Err(e) => {

@@ -185,6 +185,40 @@ fn malformed_patch_input_reports_its_line_number() {
 }
 
 #[test]
+fn hostile_hunk_header_numbers_are_an_error_not_a_panic() {
+    // Start at usize::MAX, counts at usize::MAX, and a start + count that
+    // overflows by exactly one: each must give a line-numbered error.
+    let inputs = [
+        "--- a/x\n+++ b/x\n@@ -18446744073709551615 +18446744073709551615 @@\n-x\n",
+        "--- a/x\n+++ b/x\n@@ -1,18446744073709551615 +1,18446744073709551615 @@\n-a\n",
+        "--- a/x\n+++ b/x\n@@ -18446744073709551614,2 +1,2 @@\n-x\n-y\n",
+    ];
+    for input in inputs {
+        let mut child = branchdiff(&["--patch", "-", "--print"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn branchdiff --patch - --print");
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin.write_all(input.as_bytes()).expect("write hostile hunk header to stdin");
+        drop(stdin);
+        let output = child.wait_with_output().expect("wait for branchdiff");
+
+        assert!(!output.status.success(), "hostile numbers should be an error");
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(
+            !stderr.contains("panicked"),
+            "hostile numbers must never panic; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("line 3") && stderr.contains("impossible hunk header"),
+            "error should name the hunk header's line; stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
 fn an_oversized_patch_is_refused_rather_than_read() {
     let mut child = branchdiff(&["--patch", "-", "--print"])
         .stdin(Stdio::piped())
