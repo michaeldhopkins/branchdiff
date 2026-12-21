@@ -128,6 +128,19 @@ pub struct Cli {
     #[arg(long = "comments", value_name = "PATH")]
     pub comments: Option<PathBuf>,
 
+    /// Render a unified diff (git diff, jj diff --git, a GitHub .diff file) read from SOURCE, instead of scanning a repository
+    ///
+    /// `-` (or no value) reads stdin. Combines with --print and --html;
+    /// without them it opens the TUI. No repository is needed.
+    #[arg(
+        long = "patch",
+        value_name = "SOURCE",
+        num_args = 0..=1,
+        default_missing_value = "-",
+        conflicts_with_all = ["path", "base", "head", "highlight", "no_auto_fetch", "benchmark"]
+    )]
+    pub patch: Option<String>,
+
     #[command(flatten)]
     pub output: OutputFlags,
 
@@ -302,5 +315,68 @@ mod tests {
                 "expected version output for {arg}"
             );
         }
+    }
+
+    #[test]
+    fn patch_defaults_to_stdin_and_accepts_a_file() {
+        let stdin = parse(&["--patch"]).unwrap();
+        assert_eq!(stdin.patch.as_deref(), Some("-"));
+        assert_eq!(stdin.output.mode(), OutputMode::Tui);
+
+        let file = parse(&["--patch", "change.diff"]).unwrap();
+        assert_eq!(file.patch.as_deref(), Some("change.diff"));
+
+        let explicit_stdin = parse(&["--patch", "-"]).unwrap();
+        assert_eq!(explicit_stdin.patch.as_deref(), Some("-"));
+    }
+
+    #[test]
+    fn patch_combines_with_print_and_html() {
+        for args in [["--patch", "-p"], ["--patch", "--print"], ["--patch", "--html"]] {
+            let cli = parse(&args).unwrap();
+            assert_eq!(cli.patch.as_deref(), Some("-"), "{args:?}");
+        }
+        assert_eq!(parse(&["--patch", "--print"]).unwrap().output.mode(), OutputMode::Print);
+        assert_eq!(parse(&["--patch", "--html"]).unwrap().output.mode(), OutputMode::Html);
+    }
+
+    #[test]
+    fn patch_is_refused_with_repository_options() {
+        for args in [
+            vec!["--patch", "--head", "feature"],
+            vec!["--patch", "--base", "main"],
+            vec!["--patch", "--highlight", "main..feature"],
+            vec!["--patch", "--no-auto-fetch"],
+            vec!["--patch", "--benchmark", "10"],
+            // The repo positional, in both orders that set it explicitly.
+            vec!["--patch", "-", "/some/repo"],
+            vec!["/some/repo", "--patch", "-"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?} should conflict with --patch");
+        }
+    }
+
+    #[test]
+    fn patch_takes_the_next_token_as_its_source() {
+        // `--patch myrepo` reads a patch file named myrepo; it is not a repo path.
+        let cli = parse(&["--patch", "change.diff"]).unwrap();
+        assert_eq!(cli.patch.as_deref(), Some("change.diff"));
+        assert_eq!(cli.path, PathBuf::from("."));
+    }
+
+    #[test]
+    fn patch_help_offers_stdin_and_the_render_modes() {
+        let mut cmd = Cli::command();
+        let mut buf = Vec::new();
+        cmd.write_long_help(&mut buf).unwrap();
+        let help = String::from_utf8(buf).unwrap();
+        let start = help.find("--patch").expect("help should document --patch");
+        let rest = &help[start..];
+        let end = rest.find("\n  -").unwrap_or(rest.len());
+        let section = &rest[..end];
+        assert!(section.contains("[<SOURCE>]"), "{section}");
+        assert!(section.contains("stdin"), "{section}");
+        assert!(section.contains("--print") && section.contains("--html"), "{section}");
+        assert!(section.contains("TUI"), "{section}");
     }
 }

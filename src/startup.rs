@@ -22,6 +22,35 @@ pub enum DetectFailure {
     WaitForRepo,
 }
 
+/// How a `--patch` run renders: the TUI by default, or one of the two
+/// one-shot formats that make sense for a diff read from a patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchRun {
+    Tui,
+    Print,
+    Html,
+}
+
+/// The render mode a `--patch` run uses. `--diff` outputs a patch rather than
+/// rendering one, and `--files`/`--fingerprint` need repository state a patch
+/// does not carry, so all three are refused with a message naming the flag.
+pub fn patch_run(mode: OutputMode) -> Result<PatchRun, String> {
+    match mode {
+        OutputMode::Tui => Ok(PatchRun::Tui),
+        OutputMode::Print => Ok(PatchRun::Print),
+        OutputMode::Html => Ok(PatchRun::Html),
+        OutputMode::Diff => {
+            Err("--patch cannot be combined with --diff, which outputs a patch rather than rendering one".to_string())
+        }
+        OutputMode::Files => {
+            Err("--patch cannot be combined with --files, which needs repository state a patch does not carry".to_string())
+        }
+        OutputMode::Fingerprint => Err(
+            "--patch cannot be combined with --fingerprint, which needs repository state a patch does not carry".to_string(),
+        ),
+    }
+}
+
 pub fn on_detect_failure(repo_dir_present: bool, mode: OutputMode) -> DetectFailure {
     if repo_dir_present {
         DetectFailure::Propagate
@@ -244,5 +273,28 @@ mod tests {
         assert_eq!(pin_headless_size_env(true, Some("50"), None, false), None);
         assert_eq!(pin_headless_size_env(true, None, None, false), Some((120, 40)));
         assert_eq!(pin_headless_size_env(true, None, Some("25"), false), Some((120, 25)));
+    }
+
+    #[test]
+    fn patch_runs_render_in_the_tui_print_and_html() {
+        assert_eq!(patch_run(OutputMode::Tui), Ok(PatchRun::Tui));
+        assert_eq!(patch_run(OutputMode::Print), Ok(PatchRun::Print));
+        assert_eq!(patch_run(OutputMode::Html), Ok(PatchRun::Html));
+    }
+
+    #[test]
+    fn patch_is_refused_with_diff_files_and_fingerprint() {
+        for mode in [OutputMode::Diff, OutputMode::Files, OutputMode::Fingerprint] {
+            let Err(message) = patch_run(mode) else {
+                panic!("{mode:?} should be refused for --patch");
+            };
+            let flag = match mode {
+                OutputMode::Diff => "--diff",
+                OutputMode::Files => "--files",
+                _ => "--fingerprint",
+            };
+            assert!(message.contains(flag), "message should name {flag}: {message}");
+            assert!(message.contains("--patch"), "message should name --patch: {message}");
+        }
     }
 }

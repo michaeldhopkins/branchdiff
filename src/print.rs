@@ -3,13 +3,13 @@ use std::io::{self, Write};
 use anyhow::Result;
 use ratatui::style::{Color, Modifier, Style};
 
-use branchdiff::comments::render::write_print_comments;
-use branchdiff::diff::LineSource;
-use branchdiff::highlight::{format_badge_text, print_highlight_marker};
-use branchdiff::output::{OutputData, OutputFile};
-use branchdiff::ui::colors::print_line_style as line_style;
-use branchdiff::ui::gutter::Gutter;
-use branchdiff::ui::spans::coalesce_spans;
+use crate::comments::render::write_print_comments;
+use crate::diff::LineSource;
+use crate::highlight::{format_badge_text, print_highlight_marker};
+use crate::output::{OutputData, OutputFile};
+use crate::ui::colors::print_line_style as line_style;
+use crate::ui::gutter::Gutter;
+use crate::ui::spans::coalesce_spans;
 
 const RESET: &str = "\x1b[0m";
 
@@ -162,7 +162,7 @@ fn print_file(stdout: &mut impl Write, file: &OutputFile, gutter: Gutter) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use branchdiff::diff::DiffLine;
+    use crate::diff::DiffLine;
 
     #[test]
     fn test_color_to_ansi_basic_colors() {
@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn plain_file(lines: Vec<DiffLine>, highlight: bool) -> OutputFile {
-        use branchdiff::highlight::FileHighlight;
+        use crate::highlight::FileHighlight;
         let highlight = if highlight {
             FileHighlight {
                 label: Some("origin/feat..feat".into()),
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn inline_spans_are_colored_by_their_own_source() {
-        use branchdiff::diff::InlineSpan;
+        use crate::diff::InlineSpan;
         let mut line = DiffLine::new(LineSource::Unstaged, "abcd".into(), '+', None);
         line.inline_spans = vec![
             InlineSpan { text: "ab".into(), source: None, is_deletion: false },
@@ -378,7 +378,7 @@ mod tests {
 
     #[test]
     fn test_print_file_writes_comments_under_anchored_lines() {
-        use branchdiff::comments::{CommentSide, ReviewComment, anchor_comments};
+        use crate::comments::{CommentSide, ReviewComment, anchor_comments};
 
         let lines = vec![
             DiffLine::file_header("src/lib.rs"),
@@ -531,9 +531,9 @@ mod tests {
 
     #[test]
     fn print_renders_highlight_legend_badge_and_markers() {
-        use branchdiff::comments::{CommentSide, ReviewComment, anchor_comments};
-        use branchdiff::diff::{DiffInput, compute_four_way_diff};
-        use branchdiff::highlight::{HighlightPair, compute_file_highlight};
+        use crate::comments::{CommentSide, ReviewComment, anchor_comments};
+        use crate::diff::{DiffInput, compute_four_way_diff};
+        use crate::highlight::{HighlightPair, compute_file_highlight};
 
         let base = "ctx\n";
         let commit1 = "ctx\nearlier\n";
@@ -606,8 +606,8 @@ mod tests {
     /// comment indent becomes two spaces. The real arm stays at 0.
     #[test]
     fn highlight_with_no_line_numbers_keeps_comment_indent_at_zero() {
-        use branchdiff::comments::{CommentSide, ReviewComment, anchor_comments};
-        use branchdiff::highlight::FileHighlight;
+        use crate::comments::{CommentSide, ReviewComment, anchor_comments};
+        use crate::highlight::FileHighlight;
 
         let lines = vec![
             DiffLine::file_header("a.rs"),

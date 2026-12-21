@@ -72,6 +72,7 @@ If no repository is found, branchdiff waits and automatically starts when `git i
 | `--head REV` | Show the diff as of `REV` instead of the working copy, without checking it out (jj: a revset naming one commit; git: a branch, ref, or commit) |
 | `--highlight REVSET` | Mark the hunks (`┃`) and lines (`★`) introduced by `REVSET` (e.g. `feature@origin..feature` or a single commit) across the TUI, `--print`, and `--html`, with a per-file badge and legend |
 | `--comments PATH` | Read review comments from `PATH` (`-` for stdin); overrides the autodetected file (see [Review comments](#review-comments)) |
+| `--patch [SOURCE]` | Render a unified diff read from `SOURCE` (`-`, or no value, reads stdin) in the TUI, or with `--print` / `--html`. No repository is scanned |
 | `--no-auto-fetch` | Disable automatic fetching of base branch |
 | `--benchmark N` | Run stress test rendering N frames (for profiling) |
 | `-h`, `--help` | Print help |

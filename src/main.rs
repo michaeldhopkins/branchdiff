@@ -6,7 +6,7 @@
     clippy::excessive_nesting,  // Flag deeply nested code
 )]
 
-mod print;
+mod benchmark;
 
 use branchdiff::app::{self, App, FrameContext};
 use branchdiff::cli::{Cli, OutputMode};
@@ -22,7 +22,9 @@ use branchdiff::message::{
     self, FALLBACK_REFRESH_SECS, FetchResult, FileEvents, LoopAction, OpenTarget, RefreshOutcome,
     RefreshTrigger, Repaint,
 };
-use branchdiff::startup::{self, DetectFailure};
+use branchdiff::patch_run;
+use branchdiff::print;
+use branchdiff::startup::{self, DetectFailure, PatchRun};
 use branchdiff::ui;
 use branchdiff::update::{
     ErrorClass, RecoveryAction, RefreshState, Timers, UpdateConfig, classify_error, update,
@@ -240,6 +242,12 @@ impl AnyDebouncer {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // `--patch SOURCE` replaces the repository with a diff read from a file
+    // or stdin; no VCS detection, watching or fetching happens.
+    if let Some(source) = cli.patch.as_deref() {
+        return run_patch(&cli, source);
+    }
+
     let headless = cli.benchmark.is_some() || startup::is_one_shot(cli.output.mode());
     // SAFETY: `main` has not spawned any threads yet.
     let bench_size = unsafe { startup::pin_headless_env(headless) };
@@ -310,12 +318,47 @@ fn main() -> Result<()> {
         Some(vcs) => {
             let repo_root = vcs.repo_path().to_path_buf();
             if let Some(frames) = cli.benchmark {
-                return run_benchmark(vcs, repo_root, frames, bench_size);
+                return benchmark::run(vcs, repo_root, frames, bench_size);
             }
             run_main_app(vcs, repo_root, &cli)
         }
         None => run_waiting_for_vcs(&repo_path, &cli),
     }
+}
+
+/// `--patch SOURCE`: read a unified diff from a file or stdin and render it
+/// with the same outputs a repository run has — the TUI by default, or the
+/// given one-shot format. No repository is involved.
+fn run_patch(cli: &Cli, source: &str) -> Result<()> {
+    let run =
+        startup::patch_run(cli.output.mode()).map_err(|message| anyhow::anyhow!("{message}"))?;
+    let mut app = patch_run::load(source, cli.comments.as_deref())?;
+
+    match run {
+        PatchRun::Tui => {
+            let vcs: Arc<dyn Vcs> = patch_run::stand_in_vcs(&app);
+            run_patch_tui(app, vcs)
+        }
+        one_shot => patch_run::render_one_shot(one_shot, &mut app, cli.refresh()),
+    }
+}
+
+/// The TUI for `--patch`: the same event loop as a repository run, against a
+/// stand-in VCS that re-serves the parsed patch, with no file watching.
+fn run_patch_tui(mut app: App, vcs: Arc<dyn Vcs>) -> Result<()> {
+    let repo_root = vcs.repo_path().to_path_buf();
+    let mut guard = TerminalGuard::new()?;
+    let terminal = &mut guard.terminal;
+    let (refresh_tx, refresh_rx) = mpsc::channel::<RefreshOutcome>();
+    // A file-event channel with no sender: nothing ever fires.
+    let (_file_tx, file_rx) = mpsc::channel();
+    let config = UpdateConfig::for_session(false, false, repo_root, watchdog_timeout_from_env());
+    let mut watcher = patch_run::NoopWatcher;
+    run_app(
+        terminal, &mut app, poll_input, &mut watcher, file_rx, refresh_tx, refresh_rx, vcs, config,
+        None,
+    )?;
+    Ok(())
 }
 
 /// Run in "waiting for VCS" mode until a repository is detected.
@@ -515,74 +558,6 @@ fn run_main_app(mut detected: Box<dyn Vcs>, mut repo_root: PathBuf, cli: &Cli) -
             LoopAction::Continue => unreachable!("run_app should not return Continue"),
         }
     }
-
-    Ok(())
-}
-
-fn run_benchmark(
-    detected: Box<dyn Vcs>,
-    repo_root: PathBuf,
-    frames: usize,
-    (cols, rows): (u16, u16),
-) -> Result<()> {
-    use ratatui::backend::TestBackend;
-
-    eprintln!("Loading diff from {}...", repo_root.display());
-    let load_start = Instant::now();
-    let cancel_flag = Arc::new(AtomicBool::new(false));
-    let (comparison, initial) =
-        branchdiff::startup_load::load_comparison_and_refresh(detected.as_ref(), &cancel_flag)?;
-    let mut app = App::new(repo_root, comparison, initial);
-    let load_time = load_start.elapsed();
-    eprintln!(
-        "Loaded {} lines across {} files in {:?}",
-        app.lines().len(),
-        app.files.len(),
-        load_time
-    );
-
-    if app.lines().is_empty() {
-        eprintln!("No changes to benchmark. Try running in a repo with uncommitted changes.");
-        return Ok(());
-    }
-
-    let mut terminal = Terminal::new(TestBackend::new(cols, rows))?;
-    let visible_height = usize::from(rows);
-
-    app.set_viewport_height(visible_height);
-    app.view.collapsed_files.clear();
-
-    eprintln!("Running {} frames...", frames);
-    let bench_start = Instant::now();
-
-    for frame_num in 0..frames {
-        app.bench_step(frame_num);
-
-        let items = if app.needs_inline_spans() {
-            let items = app.ensure_inline_spans_for_visible(visible_height);
-            app.clear_needs_inline_spans();
-            Some(items)
-        } else {
-            None
-        };
-
-        terminal.draw(|f| {
-            let frame_ctx = match items {
-                Some(items) => FrameContext::with_items(items, &app),
-                None => FrameContext::new(&app),
-            };
-            ui::draw_with_frame(f, &mut app, &frame_ctx)
-        })?;
-    }
-
-    let bench_time = bench_start.elapsed();
-    let avg_frame = bench_time.as_micros() as f64 / frames as f64;
-
-    eprintln!("\nResults:");
-    eprintln!("  Total time:     {:?}", bench_time);
-    eprintln!("  Frames:         {}", frames);
-    eprintln!("  Avg frame:      {:.1} µs", avg_frame);
-    eprintln!("  Throughput:     {:.0} fps", 1_000_000.0 / avg_frame);
 
     Ok(())
 }
@@ -1600,7 +1575,7 @@ mod tests {
     #[test]
     fn a_benchmark_that_cannot_load_the_diff_fails() {
         let root = PathBuf::from("/bench");
-        let result = run_benchmark(Box::new(IdleVcs(root.clone())), root, 1, (120, 40));
+        let result = benchmark::run(Box::new(IdleVcs(root.clone())), root, 1, (120, 40));
         assert!(result.is_err());
     }
 

@@ -1,0 +1,673 @@
+//! Unified-diff input: parse standard patch text (git diff, `jj diff --git`,
+//! GitHub `.diff` output) into the per-file `DiffLine` data every renderer
+//! consumes.
+//!
+//! This is the input direction of [`crate::patch`]: that module turns
+//! branchdiff lines *into* a patch; this one turns a patch *back* into lines,
+//! so `--patch -` can render an arbitrary diff in the TUI, `--print` and
+//! `--html` without a repository.
+
+mod grammar;
+mod state;
+
+use std::fmt;
+use std::io::Read;
+
+use crate::diff::{DiffLine, FileDiff, LineSource};
+
+use grammar::{
+    HunkState, classify_body_line, parse_diff_git_line, parse_hunk_header, parse_marker_line,
+};
+use state::{
+    ExtResult, FileState, handle_extended_header, handle_new_marker, handle_old_marker, push_file,
+    record_body_line,
+};
+
+/// Maximum patch input accepted, in bytes. Larger input is refused rather
+/// than read, so a stray `--patch - < /dev/zero` cannot exhaust memory.
+pub const MAX_PATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// An error reading or parsing a patch. Line numbers are 1-based and refer to
+/// the input text.
+#[derive(Debug)]
+pub struct PatchError {
+    pub line: Option<usize>,
+    pub message: String,
+}
+
+impl PatchError {
+    pub(super) fn at(line: usize, message: impl Into<String>) -> Self {
+        Self { line: Some(line), message: message.into() }
+    }
+
+    pub(super) fn plain(message: impl Into<String>) -> Self {
+        Self { line: None, message: message.into() }
+    }
+}
+
+impl fmt::Display for PatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {line}: {}", self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for PatchError {}
+
+/// A parsed patch: the per-file diffs the renderers take, plus the flat line
+/// list `App` consumes (file lines with a separator blank line after each,
+/// matching how VCS refreshes are assembled).
+#[derive(Debug)]
+pub struct ParsedPatch {
+    pub files: Vec<FileDiff>,
+    pub lines: Vec<DiffLine>,
+}
+
+/// Read patch text from `reader`, refusing input past [`MAX_PATCH_BYTES`].
+pub fn read_patch<R: Read>(mut reader: R) -> Result<String, PatchError> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| PatchError::plain(format!("failed reading patch input: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        if bytes.len() + n > MAX_PATCH_BYTES {
+            return Err(PatchError::plain(format!(
+                "patch input exceeds the {} byte limit",
+                MAX_PATCH_BYTES
+            )));
+        }
+        bytes.extend_from_slice(&chunk[..n]);
+    }
+    String::from_utf8(bytes).map_err(|_| PatchError::plain("patch input is not valid UTF-8"))
+}
+
+/// Read patch text from `-` (stdin) or the file at `path`.
+pub fn read_patch_source(path: &str) -> Result<String, PatchError> {
+    if path == "-" {
+        return read_patch(std::io::stdin());
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|e| PatchError::plain(format!("cannot read patch file '{path}': {e}")))?;
+    read_patch(file)
+}
+
+/// Parse unified diff `text` into per-file diff data.
+///
+/// Accepts `diff --git a/x b/x` headers with their extended headers (index,
+/// modes, new/deleted file, rename from/to, `Binary files … differ`,
+/// `GIT binary patch`) and bare `---`/`+++` headers. Malformed input is an
+/// error naming the line number; it never panics.
+pub fn parse_patch(text: &str) -> Result<ParsedPatch, PatchError> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut current: Option<FileState> = None;
+    let mut hunk: Option<HunkState> = None;
+    let mut binary_skip = false;
+    let mut last_line = 0usize;
+
+    for (idx, raw) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        last_line = line_no;
+
+        // After a `GIT binary patch` the base85 payload follows; skip it up to
+        // the next file.
+        if binary_skip {
+            if let Some(paths) = parse_diff_git_line(raw) {
+                current = Some(FileState::git(paths));
+                binary_skip = false;
+            }
+            continue;
+        }
+
+        // An open hunk consumes every line as body.
+        match hunk.as_mut() {
+            Some(h) if !h.complete() => {
+                if let Some(line) = classify_body_line(raw, line_no, h)? {
+                    record_body_line(&mut current, line)?;
+                }
+                continue;
+            }
+            _ => {}
+        }
+
+        if raw.is_empty() {
+            continue;
+        }
+
+        if let Some(paths) = parse_diff_git_line(raw) {
+            push_file(&mut current, &mut files);
+            current = Some(FileState::git(paths));
+            continue;
+        }
+
+        if let Some(side) = parse_marker_line(raw, "---") {
+            handle_old_marker(side, &mut current, &mut files);
+            continue;
+        }
+
+        if let Some(side) = parse_marker_line(raw, "+++") {
+            handle_new_marker(side, line_no, &mut current)?;
+            continue;
+        }
+
+        if raw.starts_with("@@") {
+            let Some(header) = parse_hunk_header(raw) else {
+                return Err(PatchError::at(line_no, format!("malformed hunk header: {raw}")));
+            };
+            let Some(c) = current.as_mut() else {
+                return Err(PatchError::at(line_no, "hunk header before any file header"));
+            };
+            c.note_hunk_started();
+            hunk = Some(HunkState::new(header));
+            continue;
+        }
+
+        // Anything else is an extended header — or an error.
+        let ext = match current.as_mut() {
+            Some(c) => handle_extended_header(raw, line_no, c)?,
+            None => {
+                return Err(PatchError::at(
+                    line_no,
+                    format!("expected a patch header (diff --git or ---), found: {raw}"),
+                ));
+            }
+        };
+        if ext == ExtResult::BinaryStub {
+            if let Some(c) = current.as_mut() {
+                c.note_binary();
+            }
+            push_file(&mut current, &mut files);
+            binary_skip = raw == "GIT binary patch";
+        }
+    }
+
+    if hunk.as_ref().is_some_and(|h| !h.complete()) {
+        let missing = hunk.as_ref().map(HunkState::missing_lines).unwrap_or_default();
+        let plural = if missing == 1 { "" } else { "s" };
+        return Err(PatchError::at(
+            last_line,
+            format!("unexpected end of input inside a hunk ({missing} more line{plural} expected)"),
+        ));
+    }
+    push_file(&mut current, &mut files);
+
+    let mut lines = Vec::new();
+    for file in &files {
+        lines.extend(file.lines.iter().cloned());
+        lines.push(DiffLine::new(LineSource::Base, String::new(), ' ', None));
+    }
+
+    Ok(ParsedPatch { files, lines })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (prefix, content) pairs for a file's non-header lines.
+    fn body(lines: &[DiffLine]) -> Vec<(char, String)> {
+        lines
+            .iter()
+            .filter(|l| l.source != LineSource::FileHeader)
+            .map(|l| (l.prefix, l.content.clone()))
+            .collect()
+    }
+
+    fn one_file(text: &str) -> FileDiff {
+        let parsed = parse_patch(text).unwrap();
+        assert_eq!(parsed.files.len(), 1, "expected one file in: {text}");
+        parsed.files.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_simple_modification_round_trips_lines_and_numbers() {
+        let file = one_file(
+            "diff --git a/hello.txt b/hello.txt\n\
+             index 1234567..89abcde 100644\n\
+             --- a/hello.txt\n\
+             +++ b/hello.txt\n\
+             @@ -1,3 +1,4 @@\n\
+             \x20line one\n\
+             -line two\n\
+             +line two changed\n\
+             \x20line three\n\
+             +line four\n",
+        );
+        assert_eq!(file.lines[0].source, LineSource::FileHeader);
+        assert_eq!(file.lines[0].content, "hello.txt");
+        assert_eq!(file.lines[0].file_path.as_deref(), Some("hello.txt"));
+        assert_eq!(
+            body(&file.lines),
+            vec![
+                (' ', "line one".to_string()),
+                ('-', "line two".to_string()),
+                ('+', "line two changed".to_string()),
+                (' ', "line three".to_string()),
+                ('+', "line four".to_string()),
+            ]
+        );
+
+        let deleted = file.lines.iter().find(|l| l.prefix == '-').unwrap();
+        assert_eq!(deleted.source, LineSource::DeletedBase);
+        assert_eq!(deleted.old_line(), Some(2));
+        assert_eq!(deleted.line_number, None);
+
+        let added = file.lines.iter().find(|l| l.content == "line four").unwrap();
+        assert_eq!(added.source, LineSource::Committed);
+        assert_eq!(added.line_number, Some(4));
+        assert_eq!(added.old_line(), None);
+
+        let ctx = file.lines.iter().find(|l| l.content == "line one").unwrap();
+        assert_eq!(ctx.source, LineSource::Base);
+        assert_eq!(ctx.line_number, Some(1));
+        assert_eq!(ctx.old_line(), Some(1));
+    }
+
+    #[test]
+    fn multiple_files_are_split_correctly() {
+        let parsed = parse_patch(
+            "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n\
+             @@ -1 +1 @@\n-a\n+b\n\
+             diff --git a/b.txt b/b.txt\n--- b/b.txt\n+++ b/b.txt\n\
+             @@ -1 +1 @@\n-c\n+d\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].lines[0].content, "a.txt");
+        assert_eq!(parsed.files[1].lines[0].content, "b.txt");
+        // Flat lines carry each file plus a separator blank line.
+        assert_eq!(parsed.lines.len(), 4 + 4);
+    }
+
+    #[test]
+    fn bare_headers_without_diff_git_are_accepted() {
+        let file = one_file("--- old.txt\n+++ new.txt\n@@ -1 +1 @@\n-a\n+b\n");
+        // Different --- and +++ paths read as a rename.
+        assert_eq!(file.lines[0].content, "old.txt → new.txt");
+        assert_eq!(file.old_path.as_deref(), Some("old.txt"));
+    }
+
+    #[test]
+    fn an_added_file_is_marked_new() {
+        let file = one_file(
+            "diff --git a/new.txt b/new.txt\n\
+             new file mode 100644\n\
+             index 0000000..e69de29\n\
+             --- /dev/null\n\
+             +++ b/new.txt\n\
+             @@ -0,0 +1,2 @@\n\
+             +hello\n\
+             +world\n",
+        );
+        assert_eq!(file.lines[0].content, "new.txt");
+        assert_eq!(body(&file.lines), vec![('+', "hello".to_string()), ('+', "world".to_string())]);
+        let first = &file.lines[1];
+        assert_eq!(first.line_number, Some(1));
+        assert_eq!(first.old_line(), None);
+    }
+
+    #[test]
+    fn a_deleted_file_header_counts_deletions() {
+        let file = one_file(
+            "diff --git a/gone.txt b/gone.txt\n\
+             deleted file mode 100644\n\
+             index 8d4a1f2..0000000\n\
+             --- a/gone.txt\n\
+             +++ /dev/null\n\
+             @@ -1,2 +0,0 @@\n\
+             -bye\n\
+             -now\n",
+        );
+        assert_eq!(file.lines[0].content, "gone.txt (deleted, -2)");
+        assert_eq!(body(&file.lines), vec![('-', "bye".to_string()), ('-', "now".to_string())]);
+        let first = &file.lines[1];
+        assert_eq!(first.old_line(), Some(1));
+        assert_eq!(first.line_number, None);
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_both_paths() {
+        let file = one_file(
+            "diff --git a/old.txt b/new.txt\n\
+             similarity index 95%\n\
+             rename from old.txt\n\
+             rename to new.txt\n\
+             --- a/old.txt\n\
+             +++ b/new.txt\n\
+             @@ -1 +1 @@\n\
+             -same\n\
+             +same but changed\n",
+        );
+        assert_eq!(file.lines[0].content, "old.txt → new.txt");
+        assert_eq!(file.old_path.as_deref(), Some("old.txt"));
+        assert_eq!(file.lines[0].file_path.as_deref(), Some("new.txt"));
+        assert!(file.is_rename());
+    }
+
+    #[test]
+    fn a_pure_rename_survives_with_only_a_header() {
+        let file = one_file(
+            "diff --git a/old.txt b/new.txt\n\
+             similarity index 100%\n\
+             rename from old.txt\n\
+             rename to new.txt\n",
+        );
+        assert_eq!(file.lines.len(), 1);
+        assert_eq!(file.lines[0].content, "old.txt → new.txt");
+        assert!(file.is_rename());
+    }
+
+    #[test]
+    fn no_newline_markers_are_ignored() {
+        let file = one_file(
+            "--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n\
+             -old\n\
+             \\ No newline at end of file\n\
+             +new\n\
+             \\ No newline at end of file\n",
+        );
+        assert_eq!(body(&file.lines), vec![('-', "old".to_string()), ('+', "new".to_string())]);
+    }
+
+    #[test]
+    fn binary_files_differ_becomes_a_one_line_notice() {
+        let file = one_file(
+            "diff --git a/logo.png b/logo.png\n\
+             index 1234567..89abcde 100644\n\
+             Binary files a/logo.png and b/logo.png differ\n",
+        );
+        assert_eq!(file.lines[0].content, "logo.png");
+        assert_eq!(file.lines[1].content, "[binary file]");
+        assert_eq!(file.lines.len(), 2);
+    }
+
+    #[test]
+    fn git_binary_patch_becomes_a_one_line_notice_and_skips_its_data() {
+        let parsed = parse_patch(
+            "diff --git a/data.bin b/data.bin\n\
+             index 1234567..89abcde 100644\n\
+             GIT binary patch\n\
+             literal 123\n\
+             zc${Vn!somebase85data\n\
+             diff --git a/after.txt b/after.txt\n\
+             --- a/after.txt\n\
+             +++ b/after.txt\n\
+             @@ -1 +1 @@\n\
+             -a\n\
+             +b\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].lines[1].content, "[binary file]");
+        assert_eq!(parsed.files[1].lines[0].content, "after.txt");
+        assert_eq!(parsed.files[1].lines[2].content, "b");
+    }
+
+    #[test]
+    fn hunks_with_a_zero_length_side_are_parsed() {
+        // Zero old side: a pure addition at the top of a file.
+        let parsed =
+            parse_patch("--- a/x.txt\n+++ b/x.txt\n@@ -0,0 +1 @@\n+top\n@@ -2 +3 @@\n-mid\n+mid\n")
+                .unwrap();
+        let lines = &parsed.files[0].lines;
+        assert_eq!(lines[1].content, "top");
+        assert_eq!(lines[1].line_number, Some(1));
+
+        // Zero new side: a pure deletion.
+        let parsed = parse_patch("--- a/y.txt\n+++ b/y.txt\n@@ -5 +0,0 @@\n-gone\n").unwrap();
+        let lines = &parsed.files[0].lines;
+        assert_eq!(lines[1].content, "gone");
+        assert_eq!(lines[1].old_line(), Some(5));
+    }
+
+    #[test]
+    fn paths_with_spaces_and_timestamps_are_kept() {
+        let file = one_file(
+            "--- a/dir with space/file name.txt\t2024-01-01 10:00:00\n\
+             +++ b/dir with space/file name.txt\t2024-01-02 10:00:00\n\
+             @@ -1 +1 @@\n\
+             -a\n\
+             +b\n",
+        );
+        assert_eq!(file.lines[0].content, "dir with space/file name.txt");
+    }
+
+    #[test]
+    fn a_malformed_hunk_header_names_its_line() {
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ garbage @@\n").unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1,2 @@\n").unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+    }
+
+    #[test]
+    fn a_truncated_hunk_names_the_end_of_input() {
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-a\n").unwrap_err();
+        assert!(err.line.is_some(), "{err}");
+        assert!(err.message.contains("hunk"), "{err}");
+    }
+
+    #[test]
+    fn lines_outside_any_file_are_an_error() {
+        let err = parse_patch("hello there\n").unwrap_err();
+        assert_eq!(err.line, Some(1), "{err}");
+        assert!(err.message.contains("header"), "{err}");
+    }
+
+    #[test]
+    fn body_lines_with_a_bad_prefix_are_an_error() {
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n>bad\n").unwrap_err();
+        assert_eq!(err.line, Some(4), "{err}");
+    }
+
+    #[test]
+    fn more_body_lines_than_the_header_counts_is_an_error() {
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n-extra\n").unwrap_err();
+        assert_eq!(err.line, Some(6), "{err}");
+    }
+
+    #[test]
+    fn an_unrecognized_header_line_is_an_error() {
+        let err = parse_patch("diff --git a/x b/x\nfrobnicate yes\n").unwrap_err();
+        assert_eq!(err.line, Some(2), "{err}");
+    }
+
+    #[test]
+    fn empty_input_is_an_empty_diff() {
+        let parsed = parse_patch("").unwrap();
+        assert!(parsed.files.is_empty());
+        assert!(parsed.lines.is_empty());
+    }
+
+    #[test]
+    fn the_input_size_cap_refuses_oversized_patches() {
+        let big = "x".repeat(MAX_PATCH_BYTES + 1);
+        let err = read_patch(big.as_bytes()).unwrap_err();
+        assert!(err.message.contains("limit"), "{err}");
+        assert!(err.line.is_none());
+    }
+
+    #[test]
+    fn read_patch_accepts_input_at_the_cap() {
+        let text = "diff --git a/x b/x\n";
+        let padded = format!("{text}{}", "\n".repeat(MAX_PATCH_BYTES - text.len()));
+        assert!(read_patch(padded.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn read_patch_source_reads_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("change.diff");
+        std::fs::write(&path, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+        let text = read_patch_source(path.to_str().unwrap()).unwrap();
+        assert!(parse_patch(&text).is_ok());
+
+        let err = read_patch_source(dir.path().join("missing.diff").to_str().unwrap()).unwrap_err();
+        assert!(err.message.contains("missing.diff"), "{err}");
+    }
+
+    /// The expected (prefix, content) pairs a set of DiffLines yields after a
+    /// round trip through `crate::patch::generate_patch` — mirroring its
+    /// mapping (a modified line becomes `-old` then `+new`; header, canceled
+    /// and elided lines are skipped) and its hunk inclusion rule (a line
+    /// survives only as a change or within 3 lines of one).
+    fn expected_round_trip(lines: &[DiffLine]) -> Vec<(char, String)> {
+        let mut patch_lines: Vec<(char, String)> = Vec::new();
+        for line in lines {
+            match line.source {
+                LineSource::Base => {
+                    if let Some(old) = &line.old_content {
+                        patch_lines.push(('-', old.trim_end().to_string()));
+                        patch_lines.push(('+', line.content.clone()));
+                    } else {
+                        patch_lines.push((' ', line.content.clone()));
+                    }
+                }
+                LineSource::Committed | LineSource::Staged | LineSource::Unstaged => {
+                    patch_lines.push(('+', line.content.clone()));
+                }
+                LineSource::DeletedBase
+                | LineSource::DeletedCommitted
+                | LineSource::DeletedStaged => {
+                    patch_lines.push(('-', line.content.clone()));
+                }
+                _ => {}
+            }
+        }
+
+        let is_change = |p: &(char, String)| p.0 == '+' || p.0 == '-';
+        let mut included = vec![false; patch_lines.len()];
+        for (i, p) in patch_lines.iter().enumerate() {
+            if is_change(p) {
+                for item in included
+                    .iter_mut()
+                    .take((i + 4).min(patch_lines.len()))
+                    .skip(i.saturating_sub(3))
+                {
+                    *item = true;
+                }
+            }
+        }
+
+        patch_lines.into_iter().zip(included).filter(|(_, inc)| *inc).map(|(p, _)| p).collect()
+    }
+
+    fn make_line(source: LineSource, content: &str, old: Option<&str>) -> DiffLine {
+        let prefix = match source {
+            LineSource::Base => ' ',
+            LineSource::Committed | LineSource::Staged | LineSource::Unstaged => '+',
+            LineSource::DeletedBase | LineSource::DeletedCommitted | LineSource::DeletedStaged => {
+                '-'
+            }
+            _ => ' ',
+        };
+        let mut line =
+            DiffLine::new(source, content.to_string(), prefix, None).with_file_path("f.rs");
+        if let Some(old) = old {
+            line.old_content = Some(old.to_string());
+        }
+        line
+    }
+
+    /// One line kind the round-trip property can draw.
+    #[derive(Clone, Copy, Debug)]
+    enum SpecOp {
+        Context,
+        Modified,
+        Added(LineSource),
+        Removed(LineSource),
+        Skipped(LineSource),
+        Header,
+    }
+
+    fn build_spec_lines(ops: &[SpecOp]) -> Vec<DiffLine> {
+        let mut lines = Vec::new();
+        let mut seq = 0usize;
+        for &op in ops {
+            seq += 1;
+            match op {
+                SpecOp::Context => {
+                    lines.push(make_line(LineSource::Base, &format!("ctx-{seq}"), None));
+                }
+                SpecOp::Modified => {
+                    let mut line = make_line(
+                        LineSource::Base,
+                        &format!("new-{seq}"),
+                        Some(&format!("old-{seq}")),
+                    );
+                    line.change_source = Some(LineSource::Committed);
+                    lines.push(line);
+                }
+                SpecOp::Added(source) => {
+                    lines.push(make_line(source, &format!("add-{seq}"), None));
+                }
+                SpecOp::Removed(source) => {
+                    lines.push(make_line(source, &format!("rem-{seq}"), None));
+                }
+                SpecOp::Skipped(source) => {
+                    lines.push(make_line(source, &format!("skip-{seq}"), None));
+                }
+                SpecOp::Header => {
+                    lines.push(DiffLine::file_header("f.rs"));
+                }
+            }
+        }
+        lines
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig {
+            cases: 64,
+            failure_persistence: None,
+            .. proptest::prelude::ProptestConfig::default()
+        })]
+
+        /// branchdiff's own patch output parsed back gives the same lines.
+        #[test]
+        fn own_patch_output_parses_back_to_the_same_lines(
+            ops in proptest::collection::vec(
+                proptest::sample::select(vec![
+                    SpecOp::Context,
+                    SpecOp::Modified,
+                    SpecOp::Added(LineSource::Committed),
+                    SpecOp::Added(LineSource::Staged),
+                    SpecOp::Added(LineSource::Unstaged),
+                    SpecOp::Removed(LineSource::DeletedBase),
+                    SpecOp::Removed(LineSource::DeletedCommitted),
+                    SpecOp::Removed(LineSource::DeletedStaged),
+                    SpecOp::Skipped(LineSource::CanceledCommitted),
+                    SpecOp::Skipped(LineSource::CanceledStaged),
+                    SpecOp::Header,
+                ]),
+                1..24usize,
+            )
+        ) {
+            let lines = build_spec_lines(&ops);
+            let patch = crate::patch::generate_patch(&lines);
+            let expected = expected_round_trip(&lines);
+            if expected.is_empty() {
+                proptest::prop_assert!(patch.is_empty(), "patch: {}", patch);
+                return Ok(());
+            }
+
+            match parse_patch(&patch) {
+                Ok(parsed) => {
+                    proptest::prop_assert_eq!(parsed.files.len(), 1, "patch: {}", patch);
+                    let got = body(&parsed.files[0].lines);
+                    proptest::prop_assert_eq!(got, expected, "patch: {}", patch);
+                }
+                Err(e) => {
+                    proptest::prop_assert!(
+                        false,
+                        "failed to parse our own patch: {} in: {}", e, patch
+                    );
+                }
+            }
+        }
+    }
+}

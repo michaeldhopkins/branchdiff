@@ -2,6 +2,7 @@
 
 ### Features
 
+- Add --patch [SOURCE] to render a unified diff from a file or stdin in the TUI, --print, and --html
 - Add --head <REV> to diff a revision without checking it out
 - Add --highlight <REVSET> to mark lines and hunks from a commit range
 
