@@ -10,6 +10,11 @@
 # in them as MISSED.
 additional_cargo_test_args = ["--lib", "--bins"]
 
+# Most of the suite is tests that spawn real jj. nextest runs each in its own process, side by side.
+# Every mutant reruns the suite, so give the run several cores: on one core it takes over three
+# times as long.
+test_tool = "nextest"
+
 # Copy only what a fresh clone has: no fuzz/target in every build directory.
 gitignore = true
 
@@ -19,7 +24,7 @@ exclude_globs = [
     "src/fuzz_api.rs",
 ]
 
-# The baseline suite takes ~20s. Three mutants in `advance_over`'s length guard
+# Three mutants in `advance_over`'s length guard
 # (`|| -> &&`, `> -> ==`, `> -> <`) are detected by *timeout* rather than by a
 # failing assertion: each one lets over-long lines reach the parser, which is
 # exactly what MAX_HIGHLIGHT_LINE_LEN exists to prevent, so the suite grinds
