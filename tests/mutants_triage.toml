@@ -43,3 +43,8 @@ reason = "The frame-time quotient is only printed in the benchmark report; nothi
 pattern = "is-terminal"
 exclude = '^src/main\.rs:\d+:\d+: replace run_patch_tui -> Result<\(\)> with Ok\(\(\)\)$'
 reason = "run_patch_tui takes over the real terminal via TerminalGuard; Ok(()) versus the real body is whether raw mode and the event loop run, which a unit test cannot observe without a TTY."
+
+[[equivalent]]
+pattern = "tolerance-band"
+exclude = '^src/patch_input/mod\.rs:\d+:\d+: replace \* with \+ in read_patch$'
+reason = "The chunk length is only how many bytes each read asks for. Any positive length concatenates to the same string, and 64 + 1024 is still positive, so the returned patch and the size error stay the same."

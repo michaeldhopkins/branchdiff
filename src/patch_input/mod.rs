@@ -594,6 +594,29 @@ mod tests {
         assert!(read_patch(padded.as_bytes()).is_ok());
     }
 
+    /// Exactly `MAX_PATCH_BYTES` is the whole patch; one more byte is the size
+    /// error. Inputs are built from the constant, so this stays green if the
+    /// constant's factors change. `max_patch_bytes_is_sixteen_mib` pins them.
+    #[test]
+    fn read_patch_accepts_exactly_the_cap_and_refuses_one_byte_over() {
+        let at_cap = "a".repeat(MAX_PATCH_BYTES);
+        assert_eq!(read_patch(at_cap.as_bytes()).unwrap(), at_cap);
+
+        let over = "b".repeat(MAX_PATCH_BYTES + 1);
+        let err = read_patch(over.as_bytes()).unwrap_err();
+        assert!(err.line.is_none());
+        assert!(err.message.contains(&format!("{MAX_PATCH_BYTES} byte limit")), "{err}");
+    }
+
+    /// 16 MiB. `--help` and the README describe `--patch` without a second
+    /// figure; the comments source is the documented "16 MiB" cap
+    /// (`README.md`), and `16 * 1024 * 1024` is that same size: 16_777_216.
+    /// Either `*` replaced by `+` is a different number.
+    #[test]
+    fn max_patch_bytes_is_sixteen_mib() {
+        assert_eq!(MAX_PATCH_BYTES, 16_777_216);
+    }
+
     #[test]
     fn read_patch_source_reads_a_file() {
         let dir = tempfile::tempdir().unwrap();

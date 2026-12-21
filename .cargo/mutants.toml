@@ -102,4 +102,6 @@ exclude_re = [
     # not run", which a unit test cannot observe without a TTY, and a TTY hangs
     # in poll_input (pattern is-terminal).
     '^src/main\.rs:\d+:\d+: replace run_patch_tui -> Result<\(\)> with Ok\(\(\)\)$',
+    # The chunk length is only the read buffer. 64*1024 and 64+1024 are both positive, so the concatenated patch does not change (pattern tolerance-band).
+    '^src/patch_input/mod\.rs:\d+:\d+: replace \* with \+ in read_patch$',
 ]
