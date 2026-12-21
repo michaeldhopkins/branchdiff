@@ -600,10 +600,180 @@ mod tests {
         let path = dir.path().join("change.diff");
         std::fs::write(&path, "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
         let text = read_patch_source(path.to_str().unwrap()).unwrap();
-        assert!(parse_patch(&text).is_ok());
+        let parsed = parse_patch(&text).unwrap();
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].lines[0].content, "x");
+        assert_eq!(
+            body(&parsed.files[0].lines),
+            vec![('-', "a".to_string()), ('+', "b".to_string())]
+        );
 
         let err = read_patch_source(dir.path().join("missing.diff").to_str().unwrap()).unwrap_err();
         assert!(err.message.contains("missing.diff"), "{err}");
+    }
+
+    /// Short reads must be concatenated. A reader that returns a few bytes at a
+    /// time still yields the whole patch.
+    #[test]
+    fn read_patch_assembles_short_reads() {
+        struct Chunks<'a> {
+            data: &'a [u8],
+            size: usize,
+        }
+        impl Read for Chunks<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.data.is_empty() {
+                    return Ok(0);
+                }
+                let n = self.size.min(self.data.len()).min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+        let text = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n";
+        let got = read_patch(Chunks { data: text.as_bytes(), size: 3 }).unwrap();
+        assert_eq!(got, text);
+    }
+
+    /// A hunk that ends early names how many body lines are still missing,
+    /// pluralized, and the 1-based line of the last input line.
+    #[test]
+    fn a_truncated_hunk_names_how_many_lines_are_missing() {
+        // `\` annotations count toward the header's "lines left" check but do
+        // not fill the hunk, so the counts are legal and the early end is real.
+        let err = parse_patch(
+            "--- a/x\n\
+             +++ b/x\n\
+             @@ -1,2 +1,2 @@\n\
+             -a\n\
+             \\ No newline at end of file\n\
+             \\ No newline at end of file\n\
+             \\ No newline at end of file\n",
+        )
+        .unwrap_err();
+        assert_eq!(err.line, Some(7), "{err}");
+        assert!(err.message.contains("3 more lines"), "{err}");
+    }
+
+    #[test]
+    fn a_second_bare_file_follows_a_finished_hunk() {
+        let parsed = parse_patch(
+            "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n\
+             --- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-c\n+d\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].lines[0].content, "a.txt");
+        assert_eq!(parsed.files[1].lines[0].content, "b.txt");
+        assert_eq!(parsed.files[1].lines.last().unwrap().content, "d");
+    }
+
+    #[test]
+    fn quoted_diff_git_paths_keep_their_spaces() {
+        let parsed = parse_patch("diff --git \"a/old name.txt\" \"b/new name.txt\"\n").unwrap();
+        assert_eq!(parsed.files.len(), 1);
+        assert_eq!(parsed.files[0].lines[0].content, "old name.txt → new name.txt");
+    }
+
+    #[test]
+    fn a_context_line_on_a_spent_side_is_refused() {
+        // Old side is already spent by the deletion; the context line still
+        // has to fit the new side. Both sides being zero is a different error.
+        let err = parse_patch("--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-old\n new\n").unwrap_err();
+        assert_eq!(err.line, Some(5), "{err}");
+        assert!(err.message.contains("context line exceeds"), "{err}");
+    }
+
+    #[test]
+    fn a_dev_null_old_side_is_a_new_file_even_when_git_names_differ() {
+        let file = one_file(
+            "diff --git a/oldname b/newname\n\
+             --- /dev/null\n\
+             +++ b/newname\n\
+             @@ -0,0 +1 @@\n\
+             +hi\n",
+        );
+        assert_eq!(file.lines[0].content, "newname");
+        assert!(!file.is_rename(), "a new file is not a rename");
+    }
+
+    #[test]
+    fn a_dev_null_new_side_is_a_deletion_and_not_a_rename() {
+        let file = one_file(
+            "diff --git a/oldname b/newname\n\
+             --- a/oldname\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -bye\n",
+        );
+        assert_eq!(file.lines[0].content, "oldname (deleted, -1)");
+        assert!(!file.is_rename(), "a deletion is not a rename");
+    }
+
+    #[test]
+    fn a_bare_dash_without_a_new_side_is_not_a_file() {
+        let parsed = parse_patch("--- only\n").unwrap();
+        assert!(parsed.files.is_empty());
+    }
+
+    #[test]
+    fn a_second_dash_while_headers_are_open_starts_another_file() {
+        let parsed = parse_patch(
+            "diff --git a/a.txt b/a.txt\n\
+             --- a/a.txt\n\
+             --- a/b.txt\n\
+             +++ b/b.txt\n\
+             @@ -1 +1 @@\n\
+             -a\n\
+             +b\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].lines[0].content, "a.txt");
+        assert_eq!(parsed.files[1].lines[0].content, "b.txt");
+    }
+
+    #[test]
+    fn an_empty_hunk_ends_the_file_so_the_next_header_starts_another() {
+        let parsed = parse_patch(
+            "diff --git a/a.txt b/a.txt\n\
+             @@ -0,0 +0,0 @@\n\
+             --- a/b.txt\n\
+             +++ b/b.txt\n\
+             @@ -1 +1 @@\n\
+             -x\n\
+             +y\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].lines[0].content, "a.txt");
+        assert_eq!(parsed.files[1].lines[0].content, "b.txt");
+        assert_eq!(parsed.files[1].lines.last().unwrap().content, "y");
+    }
+
+    #[test]
+    fn a_second_plus_header_is_refused() {
+        let err = parse_patch("--- a/x\n+++ b/x\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n").unwrap_err();
+        assert_eq!(err.line, Some(3), "{err}");
+        assert!(err.message.contains("duplicate +++"), "{err}");
+    }
+
+    #[test]
+    fn mode_and_dissimilarity_headers_stay_with_the_file() {
+        let file = one_file(
+            "diff --git a/x.txt b/x.txt\n\
+             old mode 100644\n\
+             new mode 100755\n\
+             dissimilarity index 1%\n\
+             --- a/x.txt\n\
+             +++ b/x.txt\n\
+             @@ -1 +1 @@\n\
+             -a\n\
+             +b\n",
+        );
+        assert_eq!(file.lines[0].content, "x.txt");
+        assert_eq!(body(&file.lines), vec![('-', "a".to_string()), ('+', "b".to_string())]);
     }
 
     /// The expected (prefix, content, old line, new line) tuples a set of

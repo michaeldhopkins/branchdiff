@@ -1579,6 +1579,17 @@ mod tests {
         assert!(result.is_err());
     }
 
+    #[test]
+    fn run_patch_refuses_a_missing_patch_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-patch.diff");
+        let source = missing.to_str().unwrap();
+        let cli = Cli::try_parse_from(["branchdiff", "--patch", source, "--print"]).unwrap();
+        let err = run_patch(&cli, source).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("missing-patch.diff"), "{message}");
+    }
+
     fn key(c: char) -> event::Event {
         event::Event::Key(event::KeyEvent::new(event::KeyCode::Char(c), event::KeyModifiers::NONE))
     }

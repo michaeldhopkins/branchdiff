@@ -28,6 +28,11 @@ render_always = true
 postprocessors = [
     # Replace the placeholder <REPO> with a URL.
     #{ pattern = '<REPO>', replace = "https://github.com/orhun/git-cliff" },
+    # `trim = true` strips the blank line off each release body, so the next
+    # `## [` would sit on the following line. The changelog test requires a
+    # blank line before the first released section. Idempotent: a line that
+    # already has the blank line does not match.
+    { pattern = '([^\n])\n(## \[)', replace = "$1\n\n$2" },
 ]
 # render body even when there are no releases to process
 # render_always = true

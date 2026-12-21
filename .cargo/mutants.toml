@@ -94,4 +94,12 @@ exclude_re = [
     # so `len < 2` and `len > 2` are both false. A bookmark with no `@` still
     # carries the NUL (pattern unreachable). See tests/mutants_triage.toml.
     '^src/vcs/jj/bookmark\.rs:.*replace < with > in resolve_bookmark_boundary_for$',
+    # The quotient is only printed in the benchmark report (pattern stdout-only).
+    # `in run$` is the benchmark driver; the file path keeps it off `run_patch`.
+    '^src/benchmark\.rs:\d+:\d+: replace / with % in run$',
+    '^src/benchmark\.rs:\d+:\d+: replace / with \* in run$',
+    # Takes over the real terminal. Ok(()) is "raw mode and the event loop did
+    # not run", which a unit test cannot observe without a TTY, and a TTY hangs
+    # in poll_input (pattern is-terminal).
+    '^src/main\.rs:\d+:\d+: replace run_patch_tui -> Result<\(\)> with Ok\(\(\)\)$',
 ]

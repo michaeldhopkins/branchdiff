@@ -310,4 +310,124 @@ mod tests {
         assert!(app.files[0].is_rename());
         assert_eq!(app.files[0].lines[0].content, "old.txt → new.txt");
     }
+
+    #[test]
+    fn the_stand_in_re_serves_the_patch_and_has_nothing_to_fetch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("change.diff");
+        std::fs::write(
+            &path,
+            "diff --git a/old.txt b/new.txt\n\
+             rename from old.txt\n\
+             rename to new.txt\n\
+             --- a/old.txt\n\
+             +++ b/new.txt\n\
+             @@ -1 +1 @@\n\
+             -old\n\
+             +kept-line\n",
+        )
+        .unwrap();
+        let app = load(path.to_str().unwrap(), None).unwrap();
+        let vcs = stand_in_vcs(&app);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let refreshed = vcs.refresh(&cancel).unwrap();
+
+        assert_eq!(refreshed.files.len(), 1);
+        assert!(refreshed.files[0].is_rename());
+        assert_eq!(refreshed.files[0].lines[0].content, "old.txt → new.txt");
+        assert!(refreshed.lines.iter().any(|line| line.content == "kept-line"));
+        assert_eq!(vcs.base_identifier().unwrap(), "patch");
+        assert_eq!(vcs.current_revision_id().unwrap(), "patch");
+        assert_eq!(vcs.base_file_bytes("old.txt").unwrap(), None);
+        assert_eq!(vcs.working_file_bytes("new.txt").unwrap(), None);
+        assert!(!vcs.has_conflicts().unwrap());
+        assert!(!vcs.is_locked());
+    }
+
+    /// `--print` shows every line of the patch. Context view hides a line more
+    /// than five away from both the header and the change, so the far line is
+    /// how a print run is told apart from the context render.
+    #[cfg(unix)]
+    #[test]
+    fn print_renders_a_context_line_the_context_view_would_hide() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("far.diff");
+        // File line 0 is the header (shows lines 0..=5). The change is line 13
+        // (shows 8..). Line 6 sits in the gap.
+        let patch = "\
+--- a/x.txt
++++ b/x.txt
+@@ -1,13 +1,13 @@
+ ctx1
+ ctx2
+ ctx3
+ ctx4
+ ctx5
+ FARCONTEXTTOKEN
+ near7
+ near8
+ near9
+ near10
+ near11
+ near12
+-oldline
++newline
+";
+        std::fs::write(&path, patch).unwrap();
+        let mut app = load(path.to_str().unwrap(), None).unwrap();
+        let rendered = capture_stdout(|| {
+            render_one_shot(PatchRun::Print, &mut app, Refresh::Off).unwrap();
+        });
+        assert!(rendered.contains("newline"), "{rendered}");
+        assert!(rendered.contains("FARCONTEXTTOKEN"), "{rendered}");
+    }
+
+    /// `--print` writes the process stdout. Point fd 1 at a pipe for the
+    /// duration of `f` and read back what was written.
+    #[cfg(unix)]
+    fn capture_stdout(f: impl FnOnce()) -> String {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+
+        struct Restore {
+            saved: libc::c_int,
+            write_fd: libc::c_int,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                // SAFETY: `saved` is a live dup of the original stdout, and
+                // `write_fd` is the pipe end installed over fd 1. Both are
+                // closed here so a panic in the test cannot leave fd 1 redirected.
+                unsafe {
+                    libc::dup2(self.saved, libc::STDOUT_FILENO);
+                    libc::close(self.saved);
+                    libc::close(self.write_fd);
+                }
+            }
+        }
+
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+
+        let mut fds = [0; 2];
+        // SAFETY: pipe() allocates two fresh fds. The write end is closed by
+        // Restore; the read end is owned by the File below.
+        let (saved, write_fd) = unsafe {
+            assert_eq!(libc::pipe(fds.as_mut_ptr()), 0, "pipe");
+            let saved = libc::dup(libc::STDOUT_FILENO);
+            assert!(saved >= 0, "dup stdout");
+            let _ = std::io::stdout().flush();
+            assert_eq!(libc::dup2(fds[1], libc::STDOUT_FILENO), libc::STDOUT_FILENO);
+            (saved, fds[1])
+        };
+        let restore = Restore { saved, write_fd };
+        f();
+        let _ = std::io::stdout().flush();
+        drop(restore);
+
+        let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        out
+    }
 }

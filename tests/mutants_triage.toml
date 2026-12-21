@@ -28,3 +28,18 @@ exclude = '^src/vcs/jj/bookmark\.rs:.*replace < with > in resolve_bookmark_bound
 reason = """
 resolve_bookmark_boundary_for splits the template bookmarks.join(",") ++ NUL ++ change_id.short(12) with splitn(2, NUL). The template always emits one NUL. Measured on a local bookmark with no @ in its name: the bytes were 6c6f63616c6f6e6c79 00 726d6c77756b6d6f6e796f6b, which is localonly, a NUL, then the change id. splitn(2) returns at most 2, and a non-empty line that contains that NUL returns exactly 2. Empty stdout returns before the comparison. parts.len() is 2 whenever the comparison runs, so len < 2 and len > 2 are both false. test_boundary_ignores_non_origin_remote_bookmark already resolves the unpushed bookmark feature-2 and still passes with < replaced by >. A one-part line would return None under < and panic under >, but this template never produces one. The jj command is Cmd::new("jj") on the process PATH, so a stub binary would race the other jj tests in this process.
 """
+
+[[equivalent]]
+pattern = "stdout-only"
+exclude = '^src/benchmark\.rs:\d+:\d+: replace / with % in run$'
+reason = "The frame-time quotient is only printed in the benchmark report; nothing branches on it."
+
+[[equivalent]]
+pattern = "stdout-only"
+exclude = '^src/benchmark\.rs:\d+:\d+: replace / with \* in run$'
+reason = "The frame-time quotient is only printed in the benchmark report; nothing branches on it."
+
+[[equivalent]]
+pattern = "is-terminal"
+exclude = '^src/main\.rs:\d+:\d+: replace run_patch_tui -> Result<\(\)> with Ok\(\(\)\)$'
+reason = "run_patch_tui takes over the real terminal via TerminalGuard; Ok(()) versus the real body is whether raw mode and the event loop run, which a unit test cannot observe without a TTY."
