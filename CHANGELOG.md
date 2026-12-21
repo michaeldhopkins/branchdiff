@@ -2,7 +2,68 @@
 
 ### Features
 
-- Add --patch [SOURCE] to render a unified diff from a file or stdin in the TUI, --print, and --html
+- --patch - renders a unified diff from stdin (P8803)
+
+### Bug Fixes
+
+- *(perf)* Keep the CI pin policy out of the manifest
+- *(deps)* Serde_json for RUSTSEC-2026-0650
+- *(patch)* Refuse hunk headers whose numbers overflow or outrun the patch, and check line numbers in the round-trip property (P8803 review)
+
+### Refactor
+
+- *(perf)* Adopt the shared performance-budget template
+
+### Documentation
+
+- *(perf)* Describe PERF_WALL_PINS=ci, the ci pin cap and allowlist
+- *(perf)* Say the CI pins are lowest-of-N on a noisy runner
+- *(perf)* Point the perf docs at the shared guard
+
+### Performance
+
+- *(diff)* Compute visible ranges with exact pre-allocation and inline DiffLine clone
+- Budget and bench for the --patch command (P8803)
+
+### Styling
+
+- *(app)* Rustfmt the from_abs_row clamp test
+
+### Testing
+
+- *(perf)* Judge CI wall medians on CI-recorded pins where a bench has one
+- *(ui)* Pin draw_with_frame's warning banner and search-bar viewport rows
+- *(perf)* Cap every ci_median_ns and allow it on four named benches only
+- *(print)* Pin every named color code, the status line total and the gutter-dependent rows
+- *(app)* Pin from_abs_row at and past the total row count
+- *(frame)* Pin elided_count for every variant and count
+- *(frame)* Pin line, original_index, iter_items and visible_range edges
+- *(frame)* Drop the from_abs_row clamp test that repeats e5490976's
+- *(app)* Pin next_file_with_frame, prev_file and current_file_path edges
+- *(app)* Pin prev_file_with_frame and go_to_bottom_with_frame edges
+- *(app)* Pin scroll_down_with_frame and scroll_up_with_frame
+- *(perf)* Tighten alloc pins and restore 10k_lines CI pin to pre-04a89bc9 level
+- *(perf)* Resolve jj and git through mise when the first PATH hit is a shim
+- *(wrapping)* Count scanned characters instead of timing the deep-skip wrap
+- *(mutants)* Declare local-mutants audit and reviewed-safe host calls (D6176)
+- *(mutants)* Drop audit markers and reviewed-safe lines
+
+### Miscellaneous
+
+- *(toolchain)* Move the Rust pin to 1.100.0
+- *(cargo)* Drop homepage, which repeats repository
+- *(ratchets)* Restamp tests/lint_suppressions.rs from the canonical template
+- *(perf)* Measure the wall medians again once before failing
+- *(perf)* Judge context_mode/build_context_lines/10k_lines on a CI pin
+- *(perf)* Drop the wall-median retry; it has not fired since the CI pin landed
+- *(mutants)* Remove the retired mutants workflow; mutation testing runs before the release push
+- Install the pinned 1.100.1 toolchain
+- Release 0.80.0 (--patch)
+
+## [0.79.0] - 2026-11-12
+
+### Features
+
 - Add --head <REV> to diff a revision without checking it out
 - Add --highlight <REVSET> to mark lines and hunks from a commit range
 
@@ -81,14 +142,12 @@
 - *(diff)* Pin ASCII byte-path spans and the mixed-line alignment
 - *(jj)* Reject a rename whose brace closes first
 - Merge the mutant-kill tests for --head and --highlight
-- *(mutants)* Describe the pattern catalog without a local path
 
 ### Miscellaneous
 
 - *(lints)* Lower clippy complexity and length thresholds toward defaults
 - *(perf)* Block on measured wall medians relative to the runner's speed
 - *(release)* 0.79.0
-
 ## [0.78.1] - 2026-10-24
 
 ### Bug Fixes
@@ -110,7 +169,6 @@
 ### Miscellaneous
 
 - *(release)* 0.78.1
-
 ## [0.78.0] - 2026-10-24
 
 ### Features
@@ -148,7 +206,6 @@
 - *(comments)* Kill surviving mutants in render, revdiff, extract, suggestion, label
 - *(comments)* Pin anchoring, path matching and comment reload decisions
 - *(diff)* Pin view-mode visibility, deletion numbering and gutter cells
-
 ## [0.77.5] - 2026-10-20
 
 ### Bug Fixes
@@ -182,7 +239,6 @@
 
 - Lint the browser-test code too, with clippy on all features
 - *(release)* 0.77.5
-
 ## [0.77.4] - 2026-10-20
 
 ### Bug Fixes
@@ -244,25 +300,21 @@
 - Add rustfmt.toml at the default width, matched to the code's compact style
 - Record in rustfmt.toml why its style was chosen and what the reformat still grows
 - *(release)* 0.77.4
-
 ## [0.77.3] - 2026-10-12
 
 ### Testing
 
 - *(diff_view)* Time the fastest frame in the long-line perf test, so a busy machine cannot fail it
-
 ## [0.77.2] - 2026-10-11
 
 ### Testing
 
 - *(file_list)* A line added beside context is modified; skip the mutation slice on dependency-only pushes
-
 ## [0.77.1] - 2026-10-11
 
 ### Testing
 
 - *(file_list)* Pin status_of's boundaries against the slice's missed mutants
-
 ## [0.77.0] - 2026-10-10
 
 ### Features
@@ -276,7 +328,6 @@
 ### Miscellaneous
 
 - Bump to 0.77.0
-
 ## [0.76.0] - 2026-10-10
 
 ### Features
@@ -286,13 +337,11 @@
 ### Testing
 
 - *(external)* Kill missed mutants in vcs_configured_editor
-
 ## [0.75.0] - 2026-10-10
 
 ### Features
 
 - Add --files [--json] and --fingerprint, which list and fingerprint the diff without rendering it
-
 ## [0.74.4] - 2026-10-10
 
 ### Bug Fixes
@@ -316,7 +365,6 @@
 - *(cliff)* Leave todo, notes and agents commits, and TODO.md-only commits, out of the release notes
 - *(cliff)* Skip bare reverts, scope lists and any case of the internal scopes
 - *(deps)* Adopt vcs-runner 0.19.0
-
 ## [0.74.3] - 2026-10-05
 
 ### Documentation
@@ -332,7 +380,6 @@
 
 - *(mutants)* Count a timeout as caught, not a failure
 - Move every action to its newest major, off the Node 20 runtime GitHub is removing, and the release's macOS builds from macos-14 (retired 2026-11-02) to macos-26
-
 ## [0.74.2] - 2026-09-27
 
 ### Refactor
@@ -346,7 +393,6 @@
 ### Miscellaneous
 
 - *(mutants)* Run in-diff and a rotating slice on each push to main
-
 ## [0.74.1] - 2026-09-26
 
 ### Bug Fixes
@@ -376,7 +422,6 @@
 
 - *(release)* Trigger the michaeldhopkins.com release index on publish
 - *(fuzz)* Replay the corpus per push and PR, burst each push to main
-
 ## [0.74.0] - 2026-08-04
 
 ### Performance
@@ -386,7 +431,6 @@
 ### Miscellaneous
 
 - *(repo)* Add mutation-testing setup and record its findings
-
 ## [0.73.4] - 2026-07-17
 
 ### Features
@@ -411,7 +455,6 @@
 ### Testing
 
 - Reproduce the stale-paint bug deterministically
-
 ## [0.71.0] - 2026-07-12
 
 ### Features
@@ -421,13 +464,11 @@
 ### Miscellaneous
 
 - *(ci)* Add cargo-deny supply-chain gate; patch advisory deps
-
 ## [0.70.2] - 2026-06-23
 
 ### Bug Fixes
 
 - *(jj)* Parse nested renames and don't adopt sibling workspaces
-
 ## [0.70.1] - 2026-06-23
 
 ### Bug Fixes
@@ -439,13 +480,11 @@
 ### Documentation
 
 - Document the jj-aware release flow and editor-test env gotchas in CLAUDE.md
-
 ## [0.69.0] - 2026-06-21
 
 ### Features
 
 - Open the whole repo in your editor with 'E'
-
 ## [0.68.0] - 2026-06-18
 
 ### Features
@@ -455,13 +494,11 @@
 ### Miscellaneous
 
 - Bump action-gh-release to v3; docs: qualified brew install
-
 ## [0.67.0] - 2026-06-15
 
 ### Features
 
 - Open the current file in your editor with 'e'
-
 ## [0.66.0] - 2026-06-06
 
 ### Features
@@ -471,49 +508,41 @@
 ### Performance
 
 - Cap highlighting and wrapping for huge single-line files
-
 ## [0.65.0] - 2026-05-19
 
 ### Features
 
 - Adopt vcs-runner 0.13 — cancel kills in-flight subprocesses
-
 ## [0.64.1] - 2026-05-19
 
 ### Bug Fixes
 
 - Wrap stale-recovery banner so the press-key hint stays visible
-
 ## [0.64.0] - 2026-05-19
 
 ### Features
 
 - Recover from jj stale working copy without restarting
-
 ## [0.63.14] - 2026-05-19
 
 ### Bug Fixes
 
 - Flash "Copied" indicator on text-selection auto-copy
-
 ## [0.63.13] - 2026-05-19
 
 ### Performance
 
 - Cache display width on DiffLine to fix scroll on huge single-line files
-
 ## [0.63.12] - 2026-05-19
 
 ### Bug Fixes
 
 - Count modified lines in +/- totals
-
 ## [0.63.11] - 2026-05-19
 
 ### Bug Fixes
 
 - Align search highlights when modified lines render with deletion text
-
 ## [0.63.10] - 2026-05-19
 
 ### Bug Fixes
@@ -524,7 +553,6 @@
 ### Miscellaneous
 
 - Require conventional commits in cliff.toml
-
 ## [0.63.8] - 2026-05-19
 
 ### Bug Fixes
@@ -534,19 +562,16 @@
 ### Miscellaneous
 
 - Satisfy new clippy 1.95 lints
-
 ## [0.63.6] - 2026-05-19
 
 ### Refactor
 
 - Adopt vcs-runner crate for git/jj subprocess execution
-
 ## [0.63.2] - 2026-05-19
 
 ### Bug Fixes
 
 - Selection highlighting and copy on wrapped lines and wide characters
-
 ## [0.63.1] - 2026-05-19
 
 ### Bug Fixes
@@ -556,31 +581,26 @@
 ### Documentation
 
 - Update README
-
 ## [0.63.0] - 2026-05-19
 
 ### Features
 
 - Mark files as reviewed with r/R keybindings
-
 ## [0.62.2] - 2026-05-19
 
 ### Bug Fixes
 
 - WCAG AA contrast for solarized HTML theme
-
 ## [0.62.1] - 2026-05-19
 
 ### Bug Fixes
 
 - Hunk boundary sliding for cleaner function-level diffs
-
 ## [0.62.0] - 2026-05-19
 
 ### Features
 
 - Move detection with block matching across files
-
 ## [0.61.1] - 2026-05-19
 
 ### Bug Fixes
@@ -590,13 +610,11 @@
 ### Miscellaneous
 
 - Regenerate Cargo.lock and changelog
-
 ## [0.61.0] - 2026-05-19
 
 ### Features
 
 - HTML output mode with shared rendering engine
-
 ## [0.60.1] - 2026-05-19
 
 ### Bug Fixes
@@ -606,19 +624,16 @@
 ### Miscellaneous
 
 - Regenerate changelog
-
 ## [0.60.0] - 2026-05-19
 
 ### Features
 
 - Upstream divergence awareness with fork-point/trunk-tip toggle
-
 ## [0.59.1] - 2026-05-19
 
 ### Bug Fixes
 
 - Gracefully fall back from CommitOnly/BookmarkOnly when revision context disappears
-
 ## [0.59.0] - 2026-05-19
 
 ### Features
@@ -628,7 +643,6 @@
 ### Miscellaneous
 
 - Regenerate changelog
-
 ## [0.58.0] - 2026-05-19
 
 ### Features
@@ -638,7 +652,6 @@
 ### Miscellaneous
 
 - Update GitHub Actions to Node 24 versions
-
 ## [0.57.0] - 2026-05-19
 
 ### Features
@@ -653,7 +666,6 @@
 
 - Update README
 - Update README
-
 ## [0.56.2] - 2026-05-19
 
 ### Bug Fixes
@@ -661,7 +673,6 @@
 - Rename [changes] view mode label to [changed lines only]
 - Show [all lines] label for Full view mode in status bar
 - Update Cargo.lock for v0.56.2
-
 ## [0.56.0] - 2026-05-19
 
 ### Features
@@ -671,21 +682,18 @@
 ### Bug Fixes
 
 - Hide files with no current-commit changes in CommitOnly view
-
 ## [0.55.2] - 2026-05-19
 
 ### Bug Fixes
 
 - Remove --keepParent from ditto to fix notarization ticket registration
 - Remove --keepParent from ditto to fix notarization ticket registration
-
 ## [0.55.1] - 2026-05-19
 
 ### Miscellaneous
 
 - Add formula and repo fields to tap dispatch payload
 - Add Apple code signing and notarization for macOS binaries
-
 ## [0.55.0] - 2026-05-19
 
 ### Features
@@ -695,19 +703,16 @@
 ### Bug Fixes
 
 - Correct artifact download paths in release workflow
-
 ## [0.54.4] - 2026-05-19
 
 ### Bug Fixes
 
 - Render inline deletion text in merged diff view
-
 ## [0.54.3] - 2026-05-19
 
 ### Bug Fixes
 
 - Publish to crates.io before downloading artifacts to avoid payload size issue
-
 ## [0.54.2] - 2026-05-19
 
 ### Features
@@ -859,7 +864,6 @@
 - Add MIT/Apache-2.0 dual license for crates.io publishing
 - Replace cargo-dist with simple version-driven CI/release workflows
 - Update Cargo.lock for v0.54.2
-
 ## [0.1.0] - 2026-05-19
 
 ### Features
