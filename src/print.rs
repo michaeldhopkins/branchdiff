@@ -58,7 +58,9 @@ pub fn print_diff(data: &OutputData) -> Result<()> {
     write_diff(&mut io::stdout().lock(), data)
 }
 
-fn write_diff(stdout: &mut impl Write, data: &OutputData) -> Result<()> {
+/// Render `--print` output to `stdout`. Public so the `patch` bench can print
+/// into a buffer instead of the process stdout.
+pub fn write_diff(stdout: &mut impl Write, data: &OutputData) -> Result<()> {
     let branch_info = format!("{} | {} vs {}", data.repo_name, data.to_label, data.from_label);
     let file_count = data.files.len();
     let line_count = data.total_additions + data.total_deletions;

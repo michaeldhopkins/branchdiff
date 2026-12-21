@@ -526,6 +526,54 @@ fn bench_refresh(c: &mut Criterion) {
     group.finish();
 }
 
+/// The patch text a `jj diff` of the command fixture produces: 500 files with
+/// 25 of them changed, one line changed in each 5-line file.
+fn patch_fixture_text() -> String {
+    let mut text = String::new();
+    for changed in 0..25 {
+        text.push_str(&format!(
+            "diff --git a/file_{changed}.txt b/file_{changed}.txt\n\
+             index 1234567..89abcde 100644\n\
+             --- a/file_{changed}.txt\n\
+             +++ b/file_{changed}.txt\n\
+             @@ -1,5 +1,5 @@\n\
+             \x20one\n\
+             -two\n\
+             +CHANGED\n\
+             \x20three\n\
+             \x20four\n\
+             \x20five\n"
+        ));
+    }
+    text
+}
+
+/// Benchmark the `--patch` one-shot: load the fixture's diff from a patch file
+/// (read, parse, App setup) and print it, exactly as `--patch change.diff
+/// --print` does. `--patch` opens no repository and spawns no VCS subprocess,
+/// so this bench is the whole command.
+fn bench_patch(c: &mut Criterion) {
+    let mut group = c.benchmark_group("patch");
+    group.measurement_time(Duration::from_secs(3));
+    let dir = tempfile::tempdir().expect("patch tempdir");
+    let patch_path = dir.path().join("change.diff");
+    std::fs::write(&patch_path, patch_fixture_text()).expect("write fixture patch");
+    let source = patch_path.to_str().expect("patch path is utf-8").to_string();
+    group.bench_function(BenchmarkId::new("parse_print", "500f_25c"), |b| {
+        b.iter(|| {
+            let mut app =
+                branchdiff::patch_run::load(black_box(&source), None).expect("load patch");
+            app.view.view_mode =
+                branchdiff::startup::view_mode_for(branchdiff::cli::OutputMode::Print);
+            let data = branchdiff::output::prepare(&mut app);
+            let mut out = Vec::new();
+            branchdiff::print::write_diff(&mut out, &data).expect("print");
+            black_box(out.len())
+        })
+    });
+    group.finish();
+}
+
 /// Benchmark `--html` page generation (highlighting and markup) for the change
 /// sizes the page is usually opened for. The page is prepared outside the loop.
 fn bench_html(c: &mut Criterion) {
@@ -547,6 +595,6 @@ fn bench_html(c: &mut Criterion) {
 
 criterion_group!(
     benches, bench_frame_context, bench_inline_spans, bench_navigation, bench_view_mode,
-    bench_context_mode, bench_update, bench_refresh, bench_html,
+    bench_context_mode, bench_update, bench_refresh, bench_patch, bench_html,
 );
 criterion_main!(benches);

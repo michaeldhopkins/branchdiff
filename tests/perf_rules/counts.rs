@@ -41,10 +41,12 @@ fn command_process_counts_match_their_floors() {
     let config = write_jj_config(home.path());
     let stub = write_stub(home.path());
     let comments = write_comments_file(home.path());
+    let patch = write_patch_file(home.path());
     for op in ops.iter().filter(|op| op.class == "command" || op.class == "page") {
-        let args = args_for(&op.id, &comments)
+        let args = args_for(&op.id, &comments, &patch)
             .unwrap_or_else(|| panic!("{} has no measurement arm", op.id));
-        let needs_repo = !matches!(op.id.as_str(), "command:version" | "command:help");
+        let needs_repo =
+            !matches!(op.id.as_str(), "command:version" | "command:help" | "command:patch");
         let repo = needs_repo.then(|| build_repo(home.path(), &config));
         let first = run_counted(&op.id, &args, repo.as_ref(), &stub, home.path(), &config);
         let second = run_counted(&op.id, &args, repo.as_ref(), &stub, home.path(), &config);
@@ -238,7 +240,7 @@ fn manifest_ops() -> Vec<Op> {
     parse_operations(&text).unwrap_or_else(|errors| panic!("{}", errors.join("\n")))
 }
 
-fn args_for(id: &str, comments: &Path) -> Option<Vec<String>> {
+fn args_for(id: &str, comments: &Path, patch: &Path) -> Option<Vec<String>> {
     let strs: &[&str] = match id {
         "command:branchdiff" | "command:benchmark" => &["--benchmark", "1", "--no-auto-fetch"],
         "command:print" | "command:no-auto-fetch" => &["--print", "--no-auto-fetch"],
@@ -259,6 +261,13 @@ fn args_for(id: &str, comments: &Path) -> Option<Vec<String>> {
         }
         "command:version" => &["--version"],
         "command:help" => &["--help"],
+        "command:patch" => {
+            return Some(vec![
+                "--patch".to_string(),
+                patch.display().to_string(),
+                "--print".to_string(),
+            ]);
+        }
         "page:html-live" => &["--html", "--no-auto-fetch"],
         "page:html-static" => &["--html=static", "--no-auto-fetch"],
         _ => return None,
@@ -366,6 +375,31 @@ fn build_repo(home: &Path, config: &Path) -> TempDir {
         fs::write(&path, "one\nCHANGED\nthree\nfour\nfive\n").expect("dirty file");
     }
     repo
+}
+
+/// The `--patch` fixture: the unified diff of the repo fixture (25 changed
+/// files, one changed line in each 5-line file), written where the counted
+/// child can read it without a repository.
+fn write_patch_file(home: &Path) -> PathBuf {
+    let path = home.join("change.diff");
+    let mut body = String::new();
+    for index in 0..CHANGED {
+        body.push_str(&format!(
+            "diff --git a/file_{index}.txt b/file_{index}.txt\n\
+             index 1234567..89abcde 100644\n\
+             --- a/file_{index}.txt\n\
+             +++ b/file_{index}.txt\n\
+             @@ -1,5 +1,5 @@\n\
+             \x20one\n\
+             -two\n\
+             +CHANGED\n\
+             \x20three\n\
+             \x20four\n\
+             \x20five\n"
+        ));
+    }
+    fs::write(&path, body).expect("patch file");
+    path
 }
 
 fn write_comments_file(home: &Path) -> PathBuf {

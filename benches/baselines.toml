@@ -203,3 +203,10 @@ ci_median_ns = 6955900000
 [[bench]]
 id = "refresh/highlight/500f_25c"
 ref_median_ns = 194010493
+
+# --patch one-shot, measured 2026-12-21: the read, parse and print of the diff a
+# jj diff of the 500f_25c fixture produces (25 changed files, 5 lines each), run
+# in process from a patch file in its own directory. No VCS subprocess runs.
+[[bench]]
+id = "patch/parse_print/500f_25c"
+ref_median_ns = 395490

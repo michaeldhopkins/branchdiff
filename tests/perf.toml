@@ -629,3 +629,16 @@ wall_floor_us = 194011
 target_us = 50000
 derivation = "--highlight @- marks the lines of one revset during the same refresh as --print; the 50 ms command budget is the aim, and the floor is refresh/highlight/500f_25c (194010493 ns)."
 proposal = "--highlight @- spawns 63 processes in refresh/highlight/500f_25c (194.0 ms), two more than --print: the highlight plan is built from jj log and jj diff calls made after the 61-process refresh. Build the plan from the revisions and changed-path list the startup jj log already returns, and batch the 50 per-file jj file show calls through git cat-file --batch as the --print proposal does, cutting the spawns from 63 to about 7 and the wall time to ~25 ms."
+
+[[op]]
+id = "command:patch"
+class = "command"
+fixture = "500 files, 25 changed, 5 lines each; the patch a jj diff of that fixture produces (25 file sections), read from change.diff, baselines 2026-12-21"
+test = "tests/perf_rules/counts.rs::command_process_counts_match_their_floors"
+processes = 0
+benches = ["patch/parse_print/500f_25c"]
+floor = "max"
+floor_reason = "Single benchmark (patch/parse_print/500f_25c) covers the whole command: reading, parsing and printing the patch run in process and no VCS subprocess is spawned."
+wall_floor_us = 396
+target_us = 396
+derivation = "--patch reads the patch text and renders it with no repository, so the whole command is in-process parse and print; patch/parse_print/500f_25c (395490 ns, 396 us) is that work and the floor, far inside the 50 ms command budget."
