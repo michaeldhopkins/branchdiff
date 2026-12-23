@@ -1740,4 +1740,38 @@ mod tests {
         // End col should be prefix_len(8) + display_width("你好世界")(8) = 16
         assert_eq!(sel.end.col, 16, "end col should use display width, not char count (4)");
     }
+
+    #[test]
+    fn copy_patch_emits_pure_and_modified_rename_headers() {
+        use crate::diff::{DiffLine, LineSource};
+
+        let lines = vec![
+            DiffLine::renamed_file_header("old/pure.rs", "new/pure.rs"),
+            DiffLine::new(LineSource::Base, "unchanged".into(), ' ', Some(1))
+                .with_file_path("new/pure.rs"),
+            DiffLine::renamed_file_header("old/mod.rs", "new/mod.rs"),
+            DiffLine::new(LineSource::Base, "before".into(), ' ', Some(1))
+                .with_file_path("new/mod.rs"),
+            DiffLine::new(LineSource::DeletedBase, "old line".into(), '-', None)
+                .with_file_path("new/mod.rs"),
+            DiffLine::new(LineSource::Committed, "new line".into(), '+', Some(2))
+                .with_file_path("new/mod.rs"),
+        ];
+
+        let app = TestAppBuilder::new().with_lines(lines).build();
+        let patch = patch::generate_patch(&app.lines);
+
+        assert!(patch.contains("diff --git a/old/pure.rs b/new/pure.rs"), "{patch}");
+        assert!(
+            patch.contains("similarity index 100%\nrename from old/pure.rs\nrename to new/pure.rs"),
+            "{patch}"
+        );
+        assert!(patch.contains("diff --git a/old/mod.rs b/new/mod.rs"), "{patch}");
+        assert!(
+            patch.contains(
+                "rename from old/mod.rs\nrename to new/mod.rs\n--- a/old/mod.rs\n+++ b/new/mod.rs"
+            ),
+            "{patch}"
+        );
+    }
 }

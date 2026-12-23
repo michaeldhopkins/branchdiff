@@ -18,6 +18,9 @@ use crate::diff::{DiffLine, FileDiff, LineSource};
 use grammar::{
     HunkState, classify_body_line, parse_diff_git_line, parse_hunk_header, parse_marker_line,
 };
+pub(crate) use grammar::{
+    SideHeaderBytes, parse_diff_git_bytes, parse_marker_bytes, unquote_git_path_bytes,
+};
 use state::{
     ExtResult, FileState, handle_extended_header, handle_new_marker, handle_old_marker, push_file,
     record_body_line,
@@ -797,6 +800,23 @@ mod tests {
         );
         assert_eq!(file.lines[0].content, "x.txt");
         assert_eq!(body(&file.lines), vec![('-', "a".to_string()), ('+', "b".to_string())]);
+    }
+
+    #[test]
+    fn git_c_quoted_and_asymmetric_rename_headers_unquote_cleanly() {
+        let file = one_file(
+            "diff --git a/plain_old.txt \"b/caf\\303\\251\\t\\\"renamed\\\".txt\"\n\
+             similarity index 90%\n\
+             rename from plain_old.txt\n\
+             rename to \"caf\\303\\251\\t\\\"renamed\\\".txt\"\n\
+             --- a/plain_old.txt\n\
+             +++ \"b/caf\\303\\251\\t\\\"renamed\\\".txt\"\n\
+             @@ -1 +1 @@\n\
+             -old\n\
+             +new\n",
+        );
+        assert_eq!(file.old_path.as_deref(), Some("plain_old.txt"));
+        assert_eq!(file.lines[0].file_path.as_deref(), Some("café\t\"renamed\".txt"));
     }
 
     /// The expected (prefix, content, old line, new line) tuples a set of

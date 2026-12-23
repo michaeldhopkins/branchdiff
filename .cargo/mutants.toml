@@ -8,7 +8,11 @@
 # `--bins` matters: src/main.rs and src/print.rs belong to the
 # binary and carry their own test modules, so `--lib` alone reports every mutant
 # in them as MISSED.
-additional_cargo_test_args = ["--lib", "--bins"]
+#
+# `diff_parity` is the exception: it runs the binary cargo has just built (CARGO_BIN_EXE_branchdiff)
+# and has no PTY, so it does see a mutation, and it is the only place `--diff` output is compared
+# with what git itself makes and applies.
+additional_cargo_test_args = ["--lib", "--bins", "--test", "diff_parity"]
 
 # Most of the suite is tests that spawn real jj. nextest runs each in its own process, side by side.
 # Every mutant reruns the suite, so give the run several cores: on one core it takes over three
@@ -109,4 +113,7 @@ exclude_re = [
     '^src/main\.rs:\d+:\d+: replace run_patch_tui -> Result<\(\)> with Ok\(\(\)\)$',
     # The chunk length is only the read buffer. 64*1024 and 64+1024 are both positive, so the concatenated patch does not change (pattern tolerance-band).
     '^src/patch_input/mod\.rs:\d+:\d+: replace \* with \+ in read_patch$',
+    # Compiled only off Unix, so no mutant in it changes what the tests run
+    # (pattern cfg-twin).
+    '^src/vcs/git/non_unix\.rs:',
 ]

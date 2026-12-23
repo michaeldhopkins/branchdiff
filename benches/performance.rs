@@ -526,6 +526,23 @@ fn bench_refresh(c: &mut Criterion) {
     group.finish();
 }
 
+/// Benchmark `--diff` on the 500f_25c colocated jj fixture (`vcs.unified_diff`),
+/// matching how `refresh/colocated/500f_25c` benchmarks `vcs.refresh`.
+fn bench_diff(c: &mut Criterion) {
+    if !jj_available() {
+        return;
+    }
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (_tmp_500, _ext_500, vcs_500) = make_bench_repo(500, 25, false);
+    let mut group = c.benchmark_group("diff");
+    group.sample_size(20);
+    group.measurement_time(Duration::from_secs(10));
+    group.bench_function(BenchmarkId::new("colocated", "500f_25c"), |b| {
+        b.iter(|| black_box(vcs_500.unified_diff(&cancel).expect("unified_diff")));
+    });
+    group.finish();
+}
+
 /// The patch text a `jj diff` of the command fixture produces: 500 files with
 /// 25 of them changed, one line changed in each 5-line file.
 fn patch_fixture_text() -> String {
@@ -595,6 +612,6 @@ fn bench_html(c: &mut Criterion) {
 
 criterion_group!(
     benches, bench_frame_context, bench_inline_spans, bench_navigation, bench_view_mode,
-    bench_context_mode, bench_update, bench_refresh, bench_patch, bench_html,
+    bench_context_mode, bench_update, bench_refresh, bench_diff, bench_patch, bench_html,
 );
 criterion_main!(benches);

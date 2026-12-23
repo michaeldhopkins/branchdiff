@@ -64,7 +64,7 @@ If no repository is found, branchdiff waits and automatically starts when `git i
 | Flag | Description |
 |------|-------------|
 | `-p`, `--print` | Print diff to stdout and exit (non-interactive mode) |
-| `-d`, `--diff` | Output unified patch format to stdout (for `git apply` / `patch`) |
+| `-d`, `--diff` | Print the changes as a git diff, including untracked files (for `git apply` / `patch`) |
 | `--html[=live\|static]` | Output self-contained styled HTML to stdout (great for iPad review); `--html=static` omits the script that re-fetches the page every 2 seconds |
 | `--files` | List the files in the diff with status and line counts, and the base and head ids; add `--json` for JSON (includes `"highlighted"` per file with `--highlight`) |
 | `--fingerprint` | Print a hash that changes when the diff does; never writes to jj's operation log, so it is safe to poll |
@@ -115,7 +115,7 @@ error, not an empty diff.
 
 ### Review comments
 
-branchdiff renders review comments below their anchored diff lines in the TUI, `--print`, and `--html`, and before each file's patch in `--diff`. Without `--comments`, it checks `.jj/comments.{jsonl,json,txt}`, `.jj/comments`, `.git/comments.{jsonl,json,txt}`, and `.git/comments` in that order. Pass `--comments PATH` (or `--comments -` for stdin) to read from a specific source.
+branchdiff renders review comments below their anchored diff lines in the TUI, `--print`, and `--html`. Without `--comments`, it checks `.jj/comments.{jsonl,json,txt}`, `.jj/comments`, `.git/comments.{jsonl,json,txt}`, and `.git/comments` in that order. Pass `--comments PATH` (or `--comments -` for stdin) to read from a specific source.
 
 Four formats are detected from file content:
 
@@ -130,7 +130,7 @@ Each comment names its location with the side in words: `old line 2`, `new lines
 
 A comment body with a GitHub-style fenced `suggestion` block, or a JSON lines `suggestion` field, is shown under the comment as a small diff labelled `Suggested change`: the lines it replaces as `-`, the suggestion as `+`. Suggestions are only shown, never applied.
 
-In `--diff` output, each file's comments are written as `#` lines just before that file's patch. `git apply` and `patch` skip those lines, so the patch still applies.
+With `--diff --comments`, each file's comments are written as `#` lines just before that file's patch.
 
 Control characters in comments are shown as spaces, so a comment cannot send escape sequences to your terminal. A comments source over 16 MiB is an error.
 

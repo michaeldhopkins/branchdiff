@@ -9,11 +9,11 @@ use vcs_runner::{run_jj, run_jj_cancellable};
 use super::{is_trunk_base, no_snapshot, parse_jj_summary};
 use crate::vcs::UpstreamDivergence;
 
-/// Resolve the shared `op_store` directory for a jj repo.
-pub(super) fn resolve_jj_op_store(repo_path: &Path) -> PathBuf {
+/// Resolve the shared `.jj/repo` directory for a jj repository or secondary workspace.
+pub(super) fn resolve_jj_repo_dir(repo_path: &Path) -> PathBuf {
     let jj_dir = repo_path.join(".jj");
     let repo = jj_dir.join("repo");
-    let repo_dir = if repo.is_file() {
+    if repo.is_file() {
         std::fs::read_to_string(&repo)
             .ok()
             .map(|contents| {
@@ -24,8 +24,12 @@ pub(super) fn resolve_jj_op_store(repo_path: &Path) -> PathBuf {
             .unwrap_or(repo)
     } else {
         repo
-    };
-    repo_dir.join("op_store")
+    }
+}
+
+/// Resolve the shared `op_store` directory for a jj repo.
+pub(super) fn resolve_jj_op_store(repo_path: &Path) -> PathBuf {
+    resolve_jj_repo_dir(repo_path).join("op_store")
 }
 
 /// Find the fork point: the most recent common ancestor of trunk() and @.
@@ -52,10 +56,12 @@ pub(super) fn resolve_fork_point_for(
     }
     let fork_revset = format!("heads(::({from_rev}) & ::({target_rev}))");
     let fork_args = no_snapshot(&[
-        "log", "-r", &fork_revset, "--no-graph", "--limit", "1", "-T", "commit_id.short(12)",
+        "--color=never", "log", "-r", &fork_revset, "--no-graph", "--limit", "1", "-T",
+        "commit_id.short(12)",
     ]);
     let trunk_args = no_snapshot(&[
-        "log", "-r", from_rev, "--no-graph", "--limit", "1", "-T", "commit_id.short(12)",
+        "--color=never", "log", "-r", from_rev, "--no-graph", "--limit", "1", "-T",
+        "commit_id.short(12)",
     ]);
     // Independent lookups, so they run together.
     let (fork_output, trunk_output) = std::thread::scope(|scope| {
@@ -133,6 +139,7 @@ pub(super) fn resolve_stack_tip(
 
     let tip_revset = format!("heads(({from_rev})..(@::))");
     let args = no_snapshot(&[
+        "--color=never",
         "log",
         "-r",
         &tip_revset,
@@ -230,24 +237,9 @@ fn orphaned_tip_given(
         return None;
     }
 
-    // Only re-anchor when `@` itself carries no work — a non-empty `@` with a
-    // sibling is deliberate forked development we must not jump away from.
-    // This check deliberately snapshots the working copy (no `--ignore-working-copy`):
-    // `empty()` reflects committed state, so uncommitted edits in `@` would
-    // otherwise read as empty and we'd wrongly navigate away from them. Safe to
-    // snapshot here because we only reach this point in the rare sibling case.
-    let at_empty = run_jj_cancellable(
-        repo_path,
-        &["log", "-r", "@ & empty()", "--no-graph", "--limit", "1", "-T", r#""x""#],
-        Arc::clone(cancel),
-    )
-    .ok()?;
-    if at_empty.stdout_lossy().trim().is_empty() {
-        return None;
-    }
-
     // Most recent non-empty leaf descending from `@`'s parent, excluding `@`'s
-    // own (empty) line — i.e. the rebased remainder of the abandoned stack.
+    // own line and any active working copy — checked read-only first so sibling
+    // workspaces (whose `@` shares `@-` with this one) exit before any snapshot.
     //
     // `~ working_copies() ~ ::working_copies()` excludes *other workspaces*: when
     // several jj workspaces branch from the same trunk commit, that commit is the
@@ -256,6 +248,7 @@ fn orphaned_tip_given(
     // show another workspace's diff. A genuinely abandoned tip in *this* workspace
     // is neither a working copy nor an ancestor of one, so it survives.
     let args = no_snapshot(&[
+        "--color=never",
         "log",
         "-r",
         "latest((heads((@-)::) ~ (@::) ~ working_copies() ~ ::working_copies()) ~ empty())",
@@ -270,6 +263,25 @@ fn orphaned_tip_given(
         .map(|o| o.stdout_lossy().trim().to_string())
         .filter(|s| !s.is_empty())?;
 
+    // Check `@` read-only (`--ignore-working-copy`) and inspect disk without
+    // snapshotting, so neither `.jj/repo/op_store` nor colocated `.git/index`
+    // is ever mutated when checking for an orphaned tip.
+    let at_empty = run_jj_cancellable(
+        repo_path,
+        &no_snapshot(&[
+            "--color=never", "log", "-r", "@ & empty()", "--no-graph", "--limit", "1", "-T",
+            r#""x""#,
+        ]),
+        Arc::clone(cancel),
+    )
+    .ok()?;
+    if at_empty.stdout_lossy().trim().is_empty() {
+        return None;
+    }
+    if super::unified_diff::has_unsnapshotted_changes(repo_path, cancel) {
+        return None;
+    }
+
     // head_count is unused for an orphaned tip (compute_stack_position returns
     // None because `@` is not an ancestor of the sibling tip), so 1 is fine.
     Some(StackTip { change_id: id, head_count: 1 })
@@ -281,8 +293,10 @@ pub(super) fn get_change_id_static(
     rev: &str,
     cancel: &Arc<AtomicBool>,
 ) -> Option<String> {
-    let args =
-        no_snapshot(&["log", "-r", rev, "--no-graph", "--limit", "1", "-T", "change_id.short(12)"]);
+    let args = no_snapshot(&[
+        "--color=never", "log", "-r", rev, "--no-graph", "--limit", "1", "-T",
+        "change_id.short(12)",
+    ]);
     run_jj_cancellable(repo_path, &args, Arc::clone(cancel))
         .ok()
         .map(|o| o.stdout_lossy().trim().to_string())

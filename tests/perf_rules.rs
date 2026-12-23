@@ -150,7 +150,12 @@ fn fingerprint_speedup_to_40ms_without_proposal_passes_and_10_percent_above_benc
     let mut benches = baseline_benches.clone();
     benches.insert("refresh/fingerprint/500f_25c".to_string(), 40_000);
 
-    let sped_up: String = manifest
+    let steady_manifest: String = manifest
+        .lines()
+        .filter(|line| !line.starts_with("removed = "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sped_up: String = steady_manifest
         .lines()
         .filter(|line| !line.starts_with("proposal = \"--fingerprint skips per-file blob reads"))
         .collect::<Vec<_>>()
@@ -164,7 +169,7 @@ fn fingerprint_speedup_to_40ms_without_proposal_passes_and_10_percent_above_benc
         manifest: &sped_up,
         surface: &surface,
         tests: &tests,
-        baseline: Some(&manifest),
+        baseline: Some(&steady_manifest),
         benches: &benches,
     });
     assert!(errors.is_empty(), "40 ms fingerprint with no proposal must pass: {errors:?}");
@@ -177,7 +182,7 @@ fn fingerprint_speedup_to_40ms_without_proposal_passes_and_10_percent_above_benc
         manifest: &floated,
         surface: &surface,
         tests: &tests,
-        baseline: Some(&manifest),
+        baseline: Some(&steady_manifest),
         benches: &benches,
     });
     assert!(

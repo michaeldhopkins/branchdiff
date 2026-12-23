@@ -6,10 +6,7 @@ use std::time::SystemTime;
 
 use anyhow::Result;
 
-use vcs_runner::{
-    is_transient_error, run_jj, run_jj_cancellable, run_jj_with_retry,
-    run_jj_with_retry_cancellable,
-};
+use vcs_runner::{is_transient_error, run_jj, run_jj_cancellable, run_jj_with_retry};
 
 use super::jj_revset::{
     TRUNK_REMOTE_PREFERENCE, local_trunk_bookmark, pick_trunk_remote, revset_commit_count,
@@ -21,6 +18,7 @@ mod highlight;
 mod parse;
 mod refresh;
 mod stack;
+mod unified_diff;
 
 use super::shared::{FileProcessResult, assemble_results, process_files_parallel};
 #[cfg(test)]
@@ -214,6 +212,7 @@ pub(super) fn remote_of(
     cancel: &Arc<AtomicBool>,
 ) -> Option<String> {
     let args = no_snapshot(&[
+        "--color=never",
         "log",
         "-r",
         revset,
@@ -330,7 +329,7 @@ impl JjVcs {
         }
     }
 
-    fn load_diff_base(&self) -> DiffBase {
+    pub(super) fn load_diff_base(&self) -> DiffBase {
         match self.diff_base.load(Ordering::Relaxed) {
             0 => DiffBase::ForkPoint,
             _ => DiffBase::TrunkTip,
@@ -348,52 +347,6 @@ impl JjVcs {
             Err(e) if e.is_non_zero_exit() => Ok(None),
             Err(e) => Err(e.into()),
         }
-    }
-
-    /// Get changed files between a from revision and effective_to.
-    /// The first call per refresh triggers the working copy auto-snapshot;
-    /// all subsequent commands use `--ignore-working-copy`.
-    fn get_changed_files_with_from(
-        &self,
-        from: &str,
-        effective_to: &str,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Vec<ChangedFile>> {
-        let output = run_jj_with_retry_cancellable(
-            &self.repo_path,
-            &["diff", "--from", from, "--to", effective_to, "--summary"],
-            is_transient_error,
-            Arc::clone(cancel),
-        )?;
-        Ok(parse_jj_summary(&output.stdout_lossy()))
-    }
-
-    /// Get changed files between two revisions without snapshotting the working copy.
-    fn get_changed_files_no_snapshot(
-        &self,
-        from: &str,
-        effective_to: &str,
-        cancel: &Arc<AtomicBool>,
-    ) -> Result<Vec<ChangedFile>> {
-        let args = no_snapshot(&["diff", "--from", from, "--to", effective_to, "--summary"]);
-        let output = run_jj_with_retry_cancellable(
-            &self.repo_path,
-            &args,
-            is_transient_error,
-            Arc::clone(cancel),
-        )?;
-        Ok(parse_jj_summary(&output.stdout_lossy()))
-    }
-
-    /// Resolve a jj revision to its git commit id, working-copy-agnostically.
-    fn commit_id_of(&self, rev: &str) -> Option<String> {
-        let out = self
-            .run_jj(&no_snapshot(&[
-                "log", "-r", rev, "--no-graph", "--limit", "1", "-T", "commit_id",
-            ]))
-            .ok()?;
-        let id = out.trim().to_string();
-        (!id.is_empty()).then_some(id)
     }
 
     /// Discover files changed between `effective_from` and the working copy
@@ -669,7 +622,8 @@ impl JjVcs {
     /// Get the current change ID for a revision.
     fn get_change_id(&self, rev: &str) -> Result<String> {
         let output = self.run_jj(&no_snapshot(&[
-            "log", "-r", rev, "-T", "change_id.short(12)", "--no-graph", "--limit", "1",
+            "--color=never", "log", "-r", rev, "-T", "change_id.short(12)", "--no-graph",
+            "--limit", "1",
         ]))?;
         Ok(output.trim().to_string())
     }
@@ -695,7 +649,9 @@ impl JjVcs {
     fn rev_metadata_no_snapshot(&self, rev: &str) -> (String, String) {
         let template =
             r#"bookmarks ++ "\0" ++ change_id.short(12) ++ "\0" ++ change_id.shortest(4)"#;
-        let args = no_snapshot(&["log", "-r", rev, "-T", template, "--no-graph", "--limit", "1"]);
+        let args = no_snapshot(&[
+            "--color=never", "log", "-r", rev, "-T", template, "--no-graph", "--limit", "1",
+        ]);
         match self.run_jj(&args) {
             Ok(raw) => parse_rev_metadata(&raw),
             Err(_) => (rev.to_string(), rev.to_string()),
@@ -840,7 +796,9 @@ fn process_jj_file(
 
 /// Get the jj repo root from a path.
 pub fn get_repo_root(path: &Path) -> Result<PathBuf> {
-    let output = run_jj(path, &["root"])?;
+    // `--ignore-working-copy`: repo discovery runs before any mode check, so
+    // read-only callers (`--diff`, `--fingerprint`) must not snapshot `@`.
+    let output = run_jj(path, &["--ignore-working-copy", "root"])?;
     let root = output.stdout_lossy().trim().to_string();
     Ok(PathBuf::from(root))
 }
@@ -940,6 +898,10 @@ impl crate::vcs::Vcs for JjVcs {
 
     fn fingerprint_inputs(&self) -> Result<crate::fingerprint::FingerprintInputs> {
         self.gather_fingerprint_inputs()
+    }
+
+    fn unified_diff(&self, cancel_flag: &Arc<AtomicBool>) -> Result<Vec<u8>> {
+        self.jj_unified_diff(cancel_flag)
     }
 
     fn backend(&self) -> VcsBackend {
@@ -5262,5 +5224,25 @@ mod tests {
         assert_eq!(base, expected_base);
         assert_eq!(current, expected_current);
         assert_ne!(base, current);
+    }
+
+    #[test]
+    fn test_jj_vcs_unified_diff_emits_patch_for_tracked_and_untracked() {
+        if !jj_available() {
+            return;
+        }
+        let (temp, _remote) = setup_repo_with_remote();
+        let repo = temp.path();
+        std::fs::write(repo.join("base.txt"), "jj edited\n").unwrap();
+        std::fs::write(repo.join("extra.txt"), "extra\n").unwrap();
+
+        let vcs = JjVcs::new(repo.to_path_buf()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let patch = vcs.unified_diff(&cancel).unwrap();
+        let text = String::from_utf8_lossy(&patch);
+        assert!(text.contains("diff --git a/base.txt b/base.txt"), "{text}");
+        assert!(text.contains("-trunk content\n+jj edited\n"), "{text}");
+        assert!(text.contains("diff --git a/extra.txt b/extra.txt"), "{text}");
+        assert!(text.contains("+extra\n"), "{text}");
     }
 }

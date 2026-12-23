@@ -48,3 +48,8 @@ reason = "run_patch_tui takes over the real terminal via TerminalGuard; Ok(()) v
 pattern = "tolerance-band"
 exclude = '^src/patch_input/mod\.rs:\d+:\d+: replace \* with \+ in read_patch$'
 reason = "The chunk length is only how many bytes each read asks for. Any positive length concatenates to the same string, and 64 + 1024 is still positive, so the returned patch and the size error stay the same."
+
+[[equivalent]]
+pattern = "cfg-twin"
+exclude = '^src/vcs/git/non_unix\.rs:'
+reason = "The module is declared under cfg(not(unix)). The mutation run is on macOS, which never compiles it, so every mutant there leaves the tested program unchanged."

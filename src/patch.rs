@@ -66,42 +66,58 @@ impl fmt::Display for Hunk {
 #[derive(Debug)]
 struct FilePatch {
     path: String,
+    old_path: Option<String>,
     hunks: Vec<Hunk>,
     is_new_file: bool,
     is_deleted_file: bool,
 }
 
 impl FilePatch {
-    fn new(path: String, hunks: Vec<Hunk>) -> Self {
-        // Detect new file: all hunks have old_count == 0
-        let is_new_file = !hunks.is_empty() && hunks.iter().all(|h| h.old_count == 0);
-        // Detect deleted file: all hunks have new_count == 0
-        let is_deleted_file = !hunks.is_empty() && hunks.iter().all(|h| h.new_count == 0);
+    fn new(path: String, old_path: Option<String>, hunks: Vec<Hunk>) -> Self {
+        let is_rename = old_path.is_some();
+        // Detect new/deleted files only when this is not a rename.
+        let is_new_file = !is_rename && !hunks.is_empty() && hunks.iter().all(|h| h.old_count == 0);
+        let is_deleted_file =
+            !is_rename && !hunks.is_empty() && hunks.iter().all(|h| h.new_count == 0);
 
-        Self { path, hunks, is_new_file, is_deleted_file }
+        Self { path, old_path, hunks, is_new_file, is_deleted_file }
     }
 }
 
 impl fmt::Display for FilePatch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.hunks.is_empty() {
+            if let Some(old_path) = &self.old_path {
+                writeln!(f, "diff --git a/{old_path} b/{}", self.path)?;
+                writeln!(f, "similarity index 100%")?;
+                writeln!(f, "rename from {old_path}")?;
+                writeln!(f, "rename to {}", self.path)?;
+            }
             return Ok(());
         }
 
-        writeln!(f, "diff --git a/{} b/{}", self.path, self.path)?;
-
-        // Per git spec: new files use /dev/null for ---, deleted files use /dev/null for +++
-        if self.is_new_file {
-            writeln!(f, "new file mode 100644")?;
-            writeln!(f, "--- /dev/null")?;
+        if let Some(old_path) = &self.old_path {
+            writeln!(f, "diff --git a/{old_path} b/{}", self.path)?;
+            writeln!(f, "rename from {old_path}")?;
+            writeln!(f, "rename to {}", self.path)?;
+            writeln!(f, "--- a/{old_path}")?;
             writeln!(f, "+++ b/{}", self.path)?;
-        } else if self.is_deleted_file {
-            writeln!(f, "deleted file mode 100644")?;
-            writeln!(f, "--- a/{}", self.path)?;
-            writeln!(f, "+++ /dev/null")?;
         } else {
-            writeln!(f, "--- a/{}", self.path)?;
-            writeln!(f, "+++ b/{}", self.path)?;
+            writeln!(f, "diff --git a/{} b/{}", self.path, self.path)?;
+
+            // Per git spec: new files use /dev/null for ---, deleted files use /dev/null for +++
+            if self.is_new_file {
+                writeln!(f, "new file mode 100644")?;
+                writeln!(f, "--- /dev/null")?;
+                writeln!(f, "+++ b/{}", self.path)?;
+            } else if self.is_deleted_file {
+                writeln!(f, "deleted file mode 100644")?;
+                writeln!(f, "--- a/{}", self.path)?;
+                writeln!(f, "+++ /dev/null")?;
+            } else {
+                writeln!(f, "--- a/{}", self.path)?;
+                writeln!(f, "+++ b/{}", self.path)?;
+            }
         }
 
         for hunk in &self.hunks {
@@ -342,11 +358,18 @@ pub fn generate_patch(lines: &[DiffLine]) -> String {
     let mut output = String::new();
 
     for (path, file_lines) in files {
+        let old_path = file_lines.iter().find_map(|line| {
+            (line.source == LineSource::FileHeader)
+                .then(|| line.content.strip_suffix(&format!(" → {path}")))
+                .flatten()
+                .filter(|old| *old != path)
+                .map(str::to_string)
+        });
         let owned_lines: Vec<DiffLine> = file_lines.into_iter().cloned().collect();
         let patch_lines = diff_lines_to_patch_lines(&owned_lines);
         let hunks = build_hunks(&patch_lines);
 
-        let file_patch = FilePatch::new(path, hunks);
+        let file_patch = FilePatch::new(path, old_path, hunks);
         output.push_str(&file_patch.to_string());
     }
 
@@ -1074,5 +1097,42 @@ mod tests {
             rebuilt.extend_from_slice(&old_file[old_pos..]);
             proptest::prop_assert_eq!(rebuilt, new_file);
         }
+    }
+
+    #[test]
+    fn pure_rename_emits_git_rename_patch() {
+        use crate::diff::{DiffInput, compute_four_way_diff};
+        let diff = compute_four_way_diff(DiffInput {
+            path: "new/path.txt",
+            base: Some("line 1\nline 2\n"),
+            head: Some("line 1\nline 2\n"),
+            index: Some("line 1\nline 2\n"),
+            working: Some("line 1\nline 2\n"),
+            old_path: Some("old/path.txt"),
+        });
+        let patch = generate_patch(&diff.lines);
+        assert!(patch.contains("diff --git a/old/path.txt b/new/path.txt"), "{patch}");
+        assert!(patch.contains("rename from old/path.txt"), "{patch}");
+        assert!(patch.contains("rename to new/path.txt"), "{patch}");
+    }
+
+    #[test]
+    fn modified_rename_emits_old_and_new_paths_in_patch() {
+        use crate::diff::{DiffInput, compute_four_way_diff};
+        let diff = compute_four_way_diff(DiffInput {
+            path: "new/path.txt",
+            base: Some("line 1\nline 2\n"),
+            head: Some("line 1\nline 2 edited\n"),
+            index: Some("line 1\nline 2 edited\n"),
+            working: Some("line 1\nline 2 edited\n"),
+            old_path: Some("old/path.txt"),
+        });
+        let patch = generate_patch(&diff.lines);
+        assert!(patch.contains("diff --git a/old/path.txt b/new/path.txt"), "{patch}");
+        assert!(patch.contains("rename from old/path.txt"), "{patch}");
+        assert!(patch.contains("rename to new/path.txt"), "{patch}");
+        assert!(patch.contains("--- a/old/path.txt"), "{patch}");
+        assert!(patch.contains("+++ b/new/path.txt"), "{patch}");
+        assert!(patch.contains("-line 2\n+line 2 edited\n"), "{patch}");
     }
 }

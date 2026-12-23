@@ -35,7 +35,7 @@ pub struct OutputFlags {
     #[arg(short = 'p', long = "print")]
     print: bool,
 
-    /// Output unified patch format to stdout (for use with git apply / patch)
+    /// Print the changes as a git diff, including untracked files (for git apply / patch)
     #[arg(short = 'd', long = "diff")]
     diff: bool,
 

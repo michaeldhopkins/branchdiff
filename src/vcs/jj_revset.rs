@@ -11,8 +11,8 @@ pub(super) fn revset_resolves(repo_path: &Path, revset: &str) -> bool {
     run_jj(
         repo_path,
         &[
-            "--ignore-working-copy", "log", "-r", revset, "--no-graph", "--limit", "1", "-T",
-            r#""x""#,
+            "--ignore-working-copy", "--color=never", "log", "-r", revset, "--no-graph", "--limit",
+            "1", "-T", r#""x""#,
         ],
     )
     .map(|o| !o.stdout_lossy().trim().is_empty())
@@ -38,8 +38,8 @@ pub(super) fn revset_commit_count_checked(
     run_jj(
         repo_path,
         &[
-            "--ignore-working-copy", "log", "-r", revset, "--no-graph", "--limit", "2", "-T",
-            r#""x\n""#,
+            "--ignore-working-copy", "--color=never", "log", "-r", revset, "--no-graph", "--limit",
+            "2", "-T", r#""x\n""#,
         ],
     )
     .map(|o| o.stdout_lossy().lines().filter(|l| !l.trim().is_empty()).count())
@@ -62,6 +62,7 @@ pub(super) fn revset_committer_epoch(repo_path: &Path, revset: &str) -> Option<i
         repo_path,
         &[
             "--ignore-working-copy",
+            "--color=never",
             "log",
             "-r",
             revset,

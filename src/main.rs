@@ -279,6 +279,11 @@ fn main() -> Result<()> {
             )? {
                 return Ok(());
             }
+            if mode == OutputMode::Diff {
+                let mut out = io::stdout().lock();
+                let comments = cli.comments.as_deref();
+                return branchdiff::unified_diff::print_for_cli(vcs.as_ref(), comments, &mut out);
+            }
             let repo_root = vcs.repo_path().to_path_buf();
             let cancel_flag = Arc::new(AtomicBool::new(false));
             let (comparison, initial) =
@@ -286,30 +291,20 @@ fn main() -> Result<()> {
             let mut app = app::App::new(repo_root, comparison, initial);
             app.load_comments_from(cli.comments.as_deref())?;
 
-            match mode {
-                OutputMode::Diff => print!("{}", app.patch_with_comments()),
-                OutputMode::Print | OutputMode::Html => {
-                    app.view.view_mode = startup::view_mode_for(mode);
-                    let data = branchdiff::output::prepare(&mut app);
+            app.view.view_mode = startup::view_mode_for(mode);
+            let data = branchdiff::output::prepare(&mut app);
 
-                    for path in startup::images_to_preload(mode, &data, &app.image_cache) {
-                        if let Some(state) =
-                            branchdiff::image_diff::load_image_diff(vcs.as_ref(), &path)
-                        {
-                            app.image_cache.insert(path, state);
-                        }
-                    }
-
-                    match mode {
-                        OutputMode::Print => print::print_diff(&data)?,
-                        OutputMode::Html => print_html(&data, &app.image_cache, cli.refresh())?,
-                        _ => unreachable!(),
-                    }
+            for path in startup::images_to_preload(mode, &data, &app.image_cache) {
+                if let Some(state) = branchdiff::image_diff::load_image_diff(vcs.as_ref(), &path) {
+                    app.image_cache.insert(path, state);
                 }
-                OutputMode::Tui | OutputMode::Files | OutputMode::Fingerprint => unreachable!(),
             }
 
-            return Ok(());
+            return match mode {
+                OutputMode::Print => print::print_diff(&data),
+                OutputMode::Html => print_html(&data, &app.image_cache, cli.refresh()),
+                _ => unreachable!(),
+            };
         }
     }
 

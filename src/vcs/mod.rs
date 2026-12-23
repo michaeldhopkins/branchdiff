@@ -185,6 +185,11 @@ pub trait Vcs: Send + Sync {
         anyhow::bail!("backend does not support fingerprints")
     }
 
+    /// Raw git-compatible unified diff bytes for the resolved comparison.
+    fn unified_diff(&self, _cancel_flag: &Arc<AtomicBool>) -> Result<Vec<u8>> {
+        anyhow::bail!("backend does not support unified diff output")
+    }
+
     /// Set the diff base mode (fork point vs trunk tip).
     /// Only meaningful for jj — git always uses merge-base (fork point).
     fn set_diff_base(&self, _base: DiffBase) {}
@@ -269,6 +274,7 @@ mod tests {
         assert!(vcs.fingerprint_inputs().is_err());
         let cancel = Arc::new(AtomicBool::new(false));
         assert!(vcs.try_recover(crate::update::RecoveryAction::JjUpdateStale, &cancel).is_err());
+        assert!(vcs.unified_diff(&cancel).is_err());
     }
 
     fn jj_present() -> bool {

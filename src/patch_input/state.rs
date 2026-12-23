@@ -4,6 +4,7 @@
 use crate::diff::{DiffLine, FileDiff, LineSource};
 
 use super::PatchError;
+use super::grammar::unquote_git_path;
 
 /// How a file was introduced in the patch.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -249,11 +250,11 @@ pub(super) fn handle_extended_header(
         return Ok(ExtResult::Recognized);
     }
     if let Some(rest) = raw.strip_prefix("rename from ").or(raw.strip_prefix("copy from ")) {
-        c.rename_from = Some(rest.to_string());
+        c.rename_from = Some(unquote_git_path(rest));
         return Ok(ExtResult::Recognized);
     }
     if let Some(rest) = raw.strip_prefix("rename to ").or(raw.strip_prefix("copy to ")) {
-        c.rename_to = Some(rest.to_string());
+        c.rename_to = Some(unquote_git_path(rest));
         return Ok(ExtResult::Recognized);
     }
     if raw.starts_with("Binary files ") || raw == "GIT binary patch" {

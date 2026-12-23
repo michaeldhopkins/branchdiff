@@ -2,6 +2,12 @@
 
 ### Features
 
+- *(diff)* --diff output applies with git apply and includes untracked files
+
+## [0.80.0] - 2026-12-21
+
+### Features
+
 - --patch - renders a unified diff from stdin (P8803)
 
 ### Bug Fixes
@@ -9,6 +15,12 @@
 - *(perf)* Keep the CI pin policy out of the manifest
 - *(deps)* Serde_json for RUSTSEC-2026-0650
 - *(patch)* Refuse hunk headers whose numbers overflow or outrun the patch, and check line numbers in the round-trip property (P8803 review)
+
+### Other
+
+- Tests for the missed mutants, triage for unobservable ones, changelog blank line in cliff (P8803)
+- Pin the 16 MiB patch cap at its edge; the read buffer size mutant is equivalent (P8803)
+- Run the suite with nextest
 
 ### Refactor
 

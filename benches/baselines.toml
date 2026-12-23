@@ -210,3 +210,8 @@ ref_median_ns = 194010493
 [[bench]]
 id = "patch/parse_print/500f_25c"
 ref_median_ns = 395490
+
+# --diff one-shot measured 2026-12-22 on the 500f_25c colocated fixture: vcs.unified_diff().
+[[bench]]
+id = "diff/colocated/500f_25c"
+ref_median_ns = 128092284

@@ -264,15 +264,8 @@ pub fn anchor_comments(lines: &[DiffLine], comments: &[ReviewComment]) -> Anchor
 
     for comment in comments {
         let matched_span = spans.iter().find(|s| s.matches(&comment.path));
-        let is_file_level = comment.start_line.is_none() && comment.end_line.is_none();
-
         let (line_idx, outdated, replaced) = match matched_span {
-            Some(span) if is_file_level => (span.header_idx, false, Vec::new()),
-            Some(span) if comment.outdated => (span.header_idx, true, Vec::new()),
-            Some(span) => match find_anchor_in_span(lines, span, comment) {
-                Some(idx) => (idx, false, replaced_lines(lines, span, comment)),
-                None => (span.header_idx, true, Vec::new()),
-            },
+            Some(span) => anchor_in_span(lines, span, comment),
             None => (0, true, Vec::new()),
         };
         by_line
@@ -282,6 +275,49 @@ pub fn anchor_comments(lines: &[DiffLine], comments: &[ReviewComment]) -> Anchor
     }
 
     AnchoredComments { by_line }
+}
+
+/// Anchor `comments` known to belong to the single file represented by `lines`,
+/// without re-checking the file path string (used when matching ran on raw path bytes).
+pub(crate) fn anchor_comments_for_single_file(
+    lines: &[DiffLine],
+    comments: &[ReviewComment],
+) -> AnchoredComments {
+    if comments.is_empty() {
+        return AnchoredComments::default();
+    }
+
+    let spans = collect_file_spans(lines);
+    let Some(span) = spans.first() else {
+        return AnchoredComments::default();
+    };
+    let mut by_line: HashMap<usize, Vec<AnchoredComment>> = HashMap::new();
+    for comment in comments {
+        let (line_idx, outdated, replaced) = anchor_in_span(lines, span, comment);
+        by_line
+            .entry(line_idx)
+            .or_default()
+            .push(AnchoredComment::new(comment, outdated, replaced));
+    }
+    AnchoredComments { by_line }
+}
+
+fn anchor_in_span(
+    lines: &[DiffLine],
+    span: &FileSpan,
+    comment: &ReviewComment,
+) -> (usize, bool, Vec<String>) {
+    let is_file_level = comment.start_line.is_none() && comment.end_line.is_none();
+    if is_file_level {
+        (span.header_idx, false, Vec::new())
+    } else if comment.outdated {
+        (span.header_idx, true, Vec::new())
+    } else {
+        match find_anchor_in_span(lines, span, comment) {
+            Some(idx) => (idx, false, replaced_lines(lines, span, comment)),
+            None => (span.header_idx, true, Vec::new()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -443,5 +479,20 @@ mod tests {
         ];
         let lines = file(entries);
         assert_eq!(anchor_of(&lines, comment(Some(3), Some(3))), (0, true));
+    }
+
+    #[test]
+    fn anchor_comments_for_single_file_handles_empty_inputs_and_ignores_path() {
+        let lines = file(vec![numbered(1, LineSource::Committed)]);
+        assert!(anchor_comments_for_single_file(&lines, &[]).by_line.is_empty());
+
+        let mut c = comment(Some(1), Some(1));
+        c.path = "different_raw_path.rs".into();
+        assert!(anchor_comments_for_single_file(&[], std::slice::from_ref(&c)).by_line.is_empty());
+
+        let anchored = anchor_comments_for_single_file(&lines, &[c]);
+        let list = anchored.for_line(1).expect("anchored on line 1");
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].outdated);
     }
 }

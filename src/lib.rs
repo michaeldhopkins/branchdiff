@@ -37,11 +37,14 @@ pub mod syntax;
 #[doc(hidden)]
 pub mod terminal_query;
 pub mod ui;
+pub mod unified_diff;
 pub mod update;
 
 #[cfg(test)]
 pub mod test_support;
 
-// Re-export commonly used types for benchmarks
+// Re-export commonly used types for benchmarks and library callers
 pub use app::{App, ViewMode};
 pub use diff::{DiffLine, LineSource};
+pub use unified_diff::unified_diff;
+pub use vcs::VcsOptions;

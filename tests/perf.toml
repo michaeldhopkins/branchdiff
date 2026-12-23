@@ -43,16 +43,17 @@ proposal = "61 subprocesses run on 25 changed files (131.5 ms in refresh/colocat
 [[op]]
 id = "command:diff"
 class = "command"
-fixture = "500 files, 25 changed, 5 lines each; scale of refresh/colocated/500f_25c, baselines 2026-10-18"
+fixture = "500 files, 25 changed, 5 lines each; scale of diff/colocated/500f_25c, measured 2026-12-22"
 test = "tests/perf_rules/counts.rs::command_process_counts_match_their_floors"
-processes = 61
-benches = ["refresh/colocated/500f_25c"]
+processes = 15
+benches = ["diff/colocated/500f_25c"]
 floor = "max"
-floor_reason = "Single benchmark (refresh/colocated/500f_25c) measures the diff load that dominates unified patch output."
-wall_floor_us = 131542
+floor_reason = "Single benchmark (diff/colocated/500f_25c) measures vcs.unified_diff, which dominates --diff output."
+wall_floor_us = 128093
 target_us = 50000
-derivation = "A patch is the same 500-file diff formatted unified; one batched jj log (40 ms) plus formatting fits in the 50 ms command budget."
-proposal = "--diff runs the full load_comparison_and_refresh pipeline (131.5 ms, 61 spawns), spending 50 spawns on per-file jj file show calls in process_jj_file and 11 on serial revision and working-tree discovery before formatting unified hunks in memory. Batch the 50 base and parent blob reads into two git cat-file --batch processes using the commit OIDs from discovery and combine the revision metadata queries into a single jj log call, dropping spawns from 61 to 6 and wall time from ~132 ms to ~22 ms (~110 ms saved) with no change to patch formatting semantics."
+derivation = "Bypassing 4-way refresh cuts 61 spawns to 15 (no git add, read-only .git); diff/colocated/500f_25c measures ~128 ms against the 50 ms command budget."
+proposal = "15 subprocesses run for command:diff (6 in jj::detect_with_options, 2 jj log commit_id lookups, and 7 git calls in diff_jj_to_working_tree: ls-tree, read-tree, ls-files, hash-object, update-index, write-tree, diff). Caching base commit OIDs in detect and skipping temp index writes when no untracked paths exist could cut 15 spawns down toward 5."
+removed = "refresh/colocated/500f_25c was replaced by diff/colocated/500f_25c after --diff bypassed full 4-way refresh."
 
 [[op]]
 id = "command:files"

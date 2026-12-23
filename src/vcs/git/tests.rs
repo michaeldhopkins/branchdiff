@@ -2491,3 +2491,20 @@ fn test_same_commit_on_local_and_origin_omits_local_suffix() {
     let vcs = GitVcs::with_base(repo.to_path_buf(), Some("develop")).unwrap();
     assert_eq!(vcs.comparison_context().unwrap().from_label, "develop");
 }
+
+#[test]
+fn test_git_vcs_unified_diff_emits_patch_for_tracked_and_untracked() {
+    let temp = create_test_repo();
+    let repo = temp.path();
+    fs::write(repo.join("file.txt"), "updated\n").unwrap();
+    fs::write(repo.join("added.txt"), "new untracked\n").unwrap();
+
+    let vcs = GitVcs::new(repo.to_path_buf()).unwrap();
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let patch = vcs.unified_diff(&cancel).unwrap();
+    let text = String::from_utf8_lossy(&patch);
+    assert!(text.contains("diff --git a/file.txt b/file.txt"), "{text}");
+    assert!(text.contains("-initial\n+updated\n"), "{text}");
+    assert!(text.contains("diff --git a/added.txt b/added.txt"), "{text}");
+    assert!(text.contains("+new untracked\n"), "{text}");
+}

@@ -1,5 +1,7 @@
 //! A full refresh, and the one-shot load built from its labels.
 
+use vcs_runner::run_jj_with_retry_cancellable;
+
 use super::*;
 
 /// The file-link map for the first line of each rendered file.
@@ -350,6 +352,43 @@ pub(super) fn comparison_and_refresh(
     Ok((vcs.comparison_with(from_label, to_label), result))
 }
 
+impl JjVcs {
+    /// Get changed files between a from revision and effective_to.
+    /// The first call per refresh triggers the working copy auto-snapshot;
+    /// all subsequent commands use `--ignore-working-copy`.
+    pub(super) fn get_changed_files_with_from(
+        &self,
+        from: &str,
+        effective_to: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<ChangedFile>> {
+        let output = run_jj_with_retry_cancellable(
+            &self.repo_path,
+            &["diff", "--from", from, "--to", effective_to, "--summary"],
+            is_transient_error,
+            Arc::clone(cancel),
+        )?;
+        Ok(parse_jj_summary(&output.stdout_lossy()))
+    }
+
+    /// Get changed files between two revisions without snapshotting the working copy.
+    pub(super) fn get_changed_files_no_snapshot(
+        &self,
+        from: &str,
+        effective_to: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Vec<ChangedFile>> {
+        let args = no_snapshot(&["diff", "--from", from, "--to", effective_to, "--summary"]);
+        let output = run_jj_with_retry_cancellable(
+            &self.repo_path,
+            &args,
+            is_transient_error,
+            Arc::clone(cancel),
+        )?;
+        Ok(parse_jj_summary(&output.stdout_lossy()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -357,6 +396,7 @@ mod tests {
     use super::super::tests::{
         jj_available, jj_out, setup_orphaned_after_abandon, setup_repo_with_remote,
     };
+
     use super::*;
     use crate::vcs::Vcs;
 

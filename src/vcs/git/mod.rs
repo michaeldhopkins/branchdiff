@@ -4,8 +4,13 @@ mod content;
 mod fingerprint;
 pub(crate) mod highlight;
 mod highlight_range;
+#[cfg(not(unix))]
+mod non_unix;
 pub(crate) mod parse;
 mod refresh;
+pub(crate) mod tree_build;
+pub(crate) mod unified_diff;
+pub(crate) mod worktree_patch;
 
 #[cfg(test)]
 mod tests;
@@ -324,5 +329,9 @@ impl Vcs for GitVcs {
             vcs_runner::is_transient_error,
         )?;
         Ok(output.stdout_lossy().trim().to_string())
+    }
+
+    fn unified_diff(&self, cancel_flag: &Arc<AtomicBool>) -> Result<Vec<u8>> {
+        unified_diff::git_unified_diff(self, cancel_flag)
     }
 }
