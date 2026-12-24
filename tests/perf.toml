@@ -53,7 +53,6 @@ wall_floor_us = 128093
 target_us = 50000
 derivation = "Bypassing 4-way refresh cuts 61 spawns to 15 (no git add, read-only .git); diff/colocated/500f_25c measures ~128 ms against the 50 ms command budget."
 proposal = "15 subprocesses run for command:diff (6 in jj::detect_with_options, 2 jj log commit_id lookups, and 7 git calls in diff_jj_to_working_tree: ls-tree, read-tree, ls-files, hash-object, update-index, write-tree, diff). Caching base commit OIDs in detect and skipping temp index writes when no untracked paths exist could cut 15 spawns down toward 5."
-removed = "refresh/colocated/500f_25c was replaced by diff/colocated/500f_25c after --diff bypassed full 4-way refresh."
 
 [[op]]
 id = "command:files"
