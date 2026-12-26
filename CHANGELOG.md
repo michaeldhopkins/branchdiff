@@ -1,9 +1,31 @@
 ## [unreleased]
 
+### Bug Fixes
+
+- *(terminal)* Restore skipping terminal capability queries inside tmux
+- *(jj)* Decide historical content by git tree mode and unify single-file refresh
+
+### Performance
+
+- *(jj)* Batch historical file reads via git cat-file and query terminal in tmux
+
+### Testing
+
+- *(perf)* Drop the note about a bench replaced last release
+- Add failing tests for jj git cat-file batching and tmux terminal query
+- *(jj)* Add failing symlink and single-file refresh parity tests
+- *(vcs)* Cover surviving mutants and simplify equivalent branches in batch reads
+- *(jj)* Verify disk-walk persists updated checkpoint and verdict across warm passes
+
+### Miscellaneous
+
+- Scan every push and pull request for secrets with gitleaks
+- *(release)* 0.81.1
+## [0.81.0] - 2026-12-23
+
 ### Features
 
 - *(diff)* --diff output applies with git apply and includes untracked files
-
 ## [0.80.0] - 2026-12-21
 
 ### Features
@@ -71,7 +93,6 @@
 - *(mutants)* Remove the retired mutants workflow; mutation testing runs before the release push
 - Install the pinned 1.100.1 toolchain
 - Release 0.80.0 (--patch)
-
 ## [0.79.0] - 2026-11-12
 
 ### Features
