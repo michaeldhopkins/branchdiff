@@ -542,7 +542,7 @@ impl JjVcs {
                 }
             }
 
-            if !cancel.load(Ordering::Relaxed) && !uncached.is_empty() {
+            if !uncached.is_empty() {
                 let to_fetch: Vec<&str> =
                     uncached.iter().map(String::as_str).filter(|p| base_set.contains(*p)).collect();
                 let batched_base =
@@ -4121,6 +4121,40 @@ mod tests {
             op_count(repo) > before,
             "mid-stack refresh snapshots to materialize jj's descendant rebase"
         );
+    }
+
+    /// Regression: a file whose mtime equals the manifest checkpoint (same tick)
+    /// must be re-validated rather than reusing a stale cached verdict.
+    #[test]
+    fn diskwalk_revalidates_file_whose_mtime_equals_checkpoint() {
+        if !jj_available() {
+            return;
+        }
+        let ext = tempfile::TempDir::new().unwrap();
+        Command::new("git").args(["init", "--bare"]).current_dir(ext.path()).output().unwrap();
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path();
+        let arg = format!("--git-repo={}", ext.path().display());
+        Command::new("jj").args(["git", "init", &arg]).current_dir(repo).output().unwrap();
+        std::fs::write(repo.join("same_tick.txt"), "base\n").unwrap();
+        Command::new("jj").args(["commit", "-m", "init"]).current_dir(repo).output().unwrap();
+
+        let vcs = JjVcs::new(repo.to_path_buf()).unwrap();
+        let clear = Arc::new(AtomicBool::new(false));
+        let cold = vcs.diskwalk_changed_files("@-", &clear).unwrap();
+        assert!(cold.is_empty(), "clean tree should report no changes: {cold:?}");
+
+        std::fs::write(repo.join("same_tick.txt"), "edited at checkpoint\n").unwrap();
+        let mtime = std::fs::metadata(repo.join("same_tick.txt")).unwrap().modified().unwrap();
+        vcs.disk_manifest.lock().unwrap().checkpoint = mtime;
+        vcs.reset_base_reads();
+
+        let changed = vcs.diskwalk_changed_files("@-", &clear).unwrap();
+        assert!(
+            changed.iter().any(|f| f.path == "same_tick.txt"),
+            "file with mtime == checkpoint must be re-checked: {changed:?}"
+        );
+        assert!(vcs.base_reads() >= 1, "expected at least one re-read on checkpoint tie");
     }
 
     /// Regression: a cancelled disk-walk must not corrupt the stat-cache. A

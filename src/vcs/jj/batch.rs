@@ -407,6 +407,41 @@ mod tests {
     }
 
     #[test]
+    fn prefetch_with_empty_path_list_resolves_without_fallback() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let commit = ResolvedCommit::Commit("deadbeef".to_string());
+        let batch = JjBatchContents::prefetch(
+            Path::new("."),
+            &[],
+            &HashSet::new(),
+            PrefetchTargets {
+                from: &commit,
+                parent: &commit,
+                at: Some(&commit),
+                tip: Some(&commit),
+            },
+            &cancel,
+        );
+        assert_eq!(batch.from("a.txt"), BatchLookup::Resolved(None));
+        assert_eq!(batch.parent("a.txt"), BatchLookup::Resolved(None));
+        assert_eq!(batch.at("a.txt"), BatchLookup::Resolved(None));
+        assert_eq!(batch.tip("a.txt"), BatchLookup::Resolved(None));
+
+        // Same when every changed path is binary and filtered out of batching.
+        let bin_only = vec![ChangedFile { path: "img.png".to_string(), old_path: None }];
+        let bins = HashSet::from(["img.png".to_string()]);
+        let bin_batch = JjBatchContents::prefetch(
+            Path::new("."),
+            &bin_only,
+            &bins,
+            PrefetchTargets { from: &commit, parent: &commit, at: None, tip: None },
+            &cancel,
+        );
+        assert_eq!(bin_batch.from("a.txt"), BatchLookup::Resolved(None));
+        assert_eq!(bin_batch.parent("a.txt"), BatchLookup::Resolved(None));
+    }
+
+    #[test]
     fn prefetch_respects_pre_set_cancel_flag() {
         let cancel = Arc::new(AtomicBool::new(true));
         let commit = ResolvedCommit::Commit("deadbeef".to_string());

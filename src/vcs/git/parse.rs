@@ -167,7 +167,7 @@ fn read_cat_file_entry<R: BufRead>(reader: &mut R) -> Option<CatFileEntry> {
     // size up front: `vec![0; size]` for a header claiming 56 GB aborted the
     // process. Found by the `cat_file_batch` fuzz target.
     let mut body = Vec::new();
-    if reader.by_ref().take(size).read_to_end(&mut body).is_err() || body.len() as u64 != size {
+    if reader.by_ref().take(size).read_to_end(&mut body).ok()? as u64 != size {
         return None;
     }
     let mut trailing = [0u8; 1];
@@ -354,6 +354,61 @@ mod tests {
     }
 
     #[test]
+    fn cat_file_batch_rejects_three_field_headers_with_empty_or_non_hex_oid() {
+        let non_hex = b"HEAD:foo blob 5\nabc blob 2\nhi\n";
+        let got = read_cat_file_batch(&mut &non_hex[..], &["a", "b"]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get("b").map(String::as_str), Some("hi"));
+
+        let empty_oid = b" blob 5\nabc blob 2\nhi\n";
+        let got = read_cat_file_batch(&mut &empty_oid[..], &["a", "b"]);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got.get("b").map(String::as_str), Some("hi"));
+    }
+
+    #[test]
+    fn cat_file_batch_returns_none_on_body_io_error() {
+        struct FailAfterHeader {
+            header: &'static [u8],
+            header_sent: bool,
+        }
+        impl Read for FailAfterHeader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.header_sent {
+                    let n = self.header.len().min(buf.len());
+                    buf[..n].copy_from_slice(&self.header[..n]);
+                    self.header = &self.header[n..];
+                    if self.header.is_empty() {
+                        self.header_sent = true;
+                    }
+                    Ok(n)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke"))
+                }
+            }
+        }
+        impl BufRead for FailAfterHeader {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                if !self.header_sent {
+                    Ok(self.header)
+                } else {
+                    Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe broke"))
+                }
+            }
+            fn consume(&mut self, amt: usize) {
+                self.header = &self.header[amt..];
+                if self.header.is_empty() {
+                    self.header_sent = true;
+                }
+            }
+        }
+
+        let mut reader = FailAfterHeader { header: b"abcdef blob 5\n", header_sent: false };
+        let modes = HashMap::from([("a.txt", TreeEntryMode::RegularFile)]);
+        assert!(read_cat_file_batch_with_modes(&mut reader, &["a.txt"], &modes).is_none());
+    }
+
+    #[test]
     fn cat_file_batch_does_not_allocate_a_claimed_size_up_front() {
         let got = read_cat_file_batch(&mut &b"abc blob 18446744073709551615\nshort"[..], &["a"]);
         assert!(got.is_empty());
@@ -383,11 +438,14 @@ mod tests {
         assert_eq!(verify_cat_file_commit_header(&mut sha1.as_bytes()), Some(20));
         let sha256 = format!("{} commit 0\n\n", "b".repeat(64));
         assert_eq!(verify_cat_file_commit_header(&mut sha256.as_bytes()), Some(32));
+        assert_eq!(verify_cat_file_commit_header(&mut &b"ab commit 0\n\n"[..]), Some(1));
 
         assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef missing\n"[..]), None);
         assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef tree 2\nhi\n"[..]), None);
         assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef commit 10\nshort"[..]), None);
         assert_eq!(verify_cat_file_commit_header(&mut &b"abc commit 0\n\n"[..]), None);
+        assert_eq!(verify_cat_file_commit_header(&mut &b"a commit 0\n\n"[..]), None);
+        assert_eq!(verify_cat_file_commit_header(&mut &b" commit 0\n\n"[..]), None);
     }
 
     #[test]
@@ -505,5 +563,24 @@ mod tests {
         assert_eq!(got.get("reg.txt").map(String::as_str), Some("hello"));
         assert_eq!(got.get("link").map(String::as_str), Some(""));
         assert!(!got.contains_key("sub"));
+    }
+
+    #[test]
+    fn read_cat_file_batch_with_modes_ignores_non_blob_for_regular_file_mode() {
+        let modes = HashMap::from([
+            ("tree_reply.txt", TreeEntryMode::RegularFile),
+            ("commit_reply.txt", TreeEntryMode::RegularFile),
+            ("real_blob.txt", TreeEntryMode::RegularFile),
+        ]);
+        let stream = b"aaaa tree 4\ntree\nbbbb commit 6\ncommit\ncccc blob 2\nhi\n";
+        let got = read_cat_file_batch_with_modes(
+            &mut &stream[..],
+            &["tree_reply.txt", "commit_reply.txt", "real_blob.txt"],
+            &modes,
+        )
+        .unwrap();
+        assert!(!got.contains_key("tree_reply.txt"));
+        assert!(!got.contains_key("commit_reply.txt"));
+        assert_eq!(got.get("real_blob.txt").map(String::as_str), Some("hi"));
     }
 }

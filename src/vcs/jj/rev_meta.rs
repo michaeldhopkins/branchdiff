@@ -130,12 +130,11 @@ pub(super) fn parse_resolved_commit(commit_id: &str, conflict: &str) -> Resolved
 pub(super) fn parse_commit_status(raw: &str) -> ResolvedCommit {
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
     match lines.as_slice() {
-        [] => ResolvedCommit::Empty,
         [only] => match only.split_once('\t') {
             Some((id, conflict)) => parse_resolved_commit(id.trim(), conflict.trim()),
             None => ResolvedCommit::Fallback,
         },
-        // More than one commit: `jj file show -r <rev>` fails on multi-revision revsets.
+        // Empty or multi-commit revset: `jj file show -r <rev>` fails on both.
         _ => ResolvedCommit::Empty,
     }
 }
@@ -178,12 +177,11 @@ pub(super) fn parse_rev_full_meta(raw: &str, rev: &str) -> RevMeta {
     let parents: Vec<&str> =
         parts[5].trim().split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
     let single_parent = match parents.as_slice() {
-        [] => ResolvedCommit::Empty,
         [only] => match only.split_once(':') {
             Some((sha, conflict)) => parse_resolved_commit(sha.trim(), conflict.trim()),
             None => ResolvedCommit::Fallback,
         },
-        // Merge commit: `(<rev>)-` resolves to multiple revisions so `jj file show` fails.
+        // Root (no parents) or merge commit: `(<rev>)-` does not name one revision.
         _ => ResolvedCommit::Empty,
     };
 
@@ -378,5 +376,128 @@ mod tests {
             ResolvedCommit::Empty
         );
         assert_eq!(parse_commit_status("aaaa\tfalse\nbbbb\tfalse\n"), ResolvedCommit::Empty);
+        assert_eq!(parse_commit_status("malformed-no-tab\n"), ResolvedCommit::Fallback);
+    }
+
+    #[test]
+    fn parse_resolved_commit_rejects_empty_and_non_hex_ids() {
+        assert_eq!(parse_resolved_commit("", "false"), ResolvedCommit::Fallback);
+        assert_eq!(parse_resolved_commit("not-hex", "false"), ResolvedCommit::Fallback);
+        assert_eq!(parse_resolved_commit("1234g6", "false"), ResolvedCommit::Fallback);
+    }
+
+    #[test]
+    fn parse_rev_full_meta_handles_truncated_multi_line_and_empty_parent_outputs() {
+        let truncated = parse_rev_full_meta("main*\0abcdef123456\0abcd\n", "@");
+        assert_eq!(truncated.change_id, "abcdef123456");
+        assert_eq!(truncated.label, "abcd (main)");
+        assert_eq!(truncated.commit, ResolvedCommit::Fallback);
+        assert_eq!(truncated.single_parent, ResolvedCommit::Fallback);
+
+        let multi_line = "main*\0abcdef123456\0abcd\0aaaa1111\0false\0bbbb1111:false\n\
+            \0fedcba654321\0fedc\0cccc2222\0false\0dddd2222:false\n";
+        let multi = parse_rev_full_meta(multi_line, "@");
+        assert_eq!(multi.change_id, "abcdef123456");
+        assert_eq!(multi.label, "abcd (main)");
+        assert_eq!(multi.commit, ResolvedCommit::Empty);
+        assert_eq!(multi.single_parent, ResolvedCommit::Empty);
+
+        let root_like = parse_rev_full_meta("\0abc123456789\0abc\0aaaa1111\0false\0\n", "@");
+        assert_eq!(root_like.commit, ResolvedCommit::Commit("aaaa1111".to_string()));
+        assert_eq!(root_like.single_parent, ResolvedCommit::Empty);
+
+        let bad_parent =
+            parse_rev_full_meta("\0abc123456789\0abc\0aaaa1111\0false\0bbbb1111\n", "@");
+        assert_eq!(bad_parent.single_parent, ResolvedCommit::Fallback);
+    }
+
+    #[test]
+    fn resolve_commit_with_id_marks_multi_commit_revset_as_empty() {
+        if !super::super::tests::jj_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("jj")
+                .args(args)
+                .current_dir(repo)
+                .env("JJ_USER", "Test")
+                .env("JJ_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "jj {args:?} failed");
+        };
+        run(&["git", "init", "--colocate"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        run(&["commit", "-m", "one"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        run(&["commit", "-m", "two"]);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (single_id, single_resolved) =
+            resolve_commit_with_id(repo, "@-", &cancel).expect("single commit");
+        assert_eq!(single_resolved, ResolvedCommit::Commit(single_id));
+
+        let (multi_id, multi_resolved) =
+            resolve_commit_with_id(repo, "@- | @--", &cancel).expect("multi commit");
+        assert!(!multi_id.is_empty());
+        assert_eq!(multi_resolved, ResolvedCommit::Empty);
+    }
+
+    #[test]
+    fn prefetch_single_file_prefetches_at_only_when_not_reading_from_disk() {
+        use super::super::batch::BatchLookup;
+
+        if !super::super::tests::jj_available() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("jj")
+                .args(args)
+                .current_dir(repo)
+                .env("JJ_USER", "Test")
+                .env("JJ_EMAIL", "test@example.com")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "jj {args:?} failed");
+        };
+        run(&["git", "init", "--colocate"]);
+        std::fs::write(repo.join("a.txt"), "base\n").unwrap();
+        run(&["commit", "-m", "base"]);
+        run(&["bookmark", "set", "main", "-r", "@-"]);
+        std::fs::write(repo.join("a.txt"), "snapshotted\n").unwrap();
+        run(&["describe", "-m", "work"]);
+
+        let changed = ChangedFile { path: "a.txt".to_string(), old_path: None };
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        let from_commit = prefetch_single_file(
+            &SingleFilePrefetchArgs {
+                repo_path: repo,
+                effective_from: "main",
+                at_rev: "@",
+                tip_rev: None,
+                read_from_disk: false,
+                changed: &changed,
+            },
+            &cancel,
+        );
+        assert_eq!(from_commit.at("a.txt"), BatchLookup::Resolved(Some("snapshotted\n")));
+
+        let from_disk = prefetch_single_file(
+            &SingleFilePrefetchArgs {
+                repo_path: repo,
+                effective_from: "main",
+                at_rev: "@",
+                tip_rev: None,
+                read_from_disk: true,
+                changed: &changed,
+            },
+            &cancel,
+        );
+        assert_eq!(from_disk.at("a.txt"), BatchLookup::Fallback);
     }
 }
