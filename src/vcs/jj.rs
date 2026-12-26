@@ -4157,6 +4157,47 @@ mod tests {
         assert!(vcs.base_reads() >= 1, "expected at least one re-read on checkpoint tie");
     }
 
+    /// Regression: after a completed warm walk detects an edited file, the
+    /// manifest must persist both the updated verdict and the new checkpoint so
+    /// a subsequent walk without further edits reuses the cache (0 base reads).
+    #[test]
+    fn diskwalk_persists_updated_checkpoint_and_verdict_after_warm_pass() {
+        if !jj_available() {
+            return;
+        }
+        let ext = tempfile::TempDir::new().unwrap();
+        Command::new("git").args(["init", "--bare"]).current_dir(ext.path()).output().unwrap();
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path();
+        let arg = format!("--git-repo={}", ext.path().display());
+        Command::new("jj").args(["git", "init", &arg]).current_dir(repo).output().unwrap();
+        std::fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+        Command::new("jj").args(["commit", "-m", "init"]).current_dir(repo).output().unwrap();
+
+        let vcs = JjVcs::new(repo.to_path_buf()).unwrap();
+        let clear = Arc::new(AtomicBool::new(false));
+        vcs.diskwalk_changed_files("@-", &clear).unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(repo.join("tracked.txt"), "edited\n").unwrap();
+        // Wait so the warm walk's new checkpoint is strictly newer than the write's mtime.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+
+        vcs.reset_base_reads();
+        let first_warm = vcs.diskwalk_changed_files("@-", &clear).unwrap();
+        assert!(first_warm.iter().any(|f| f.path == "tracked.txt"));
+        assert_eq!(vcs.base_reads(), 1, "first warm pass should read the edited file once");
+
+        vcs.reset_base_reads();
+        let second_warm = vcs.diskwalk_changed_files("@-", &clear).unwrap();
+        assert!(second_warm.iter().any(|f| f.path == "tracked.txt"));
+        assert_eq!(
+            vcs.base_reads(),
+            0,
+            "second warm pass should reuse persisted verdict and checkpoint"
+        );
+    }
+
     /// Regression: a cancelled disk-walk must not corrupt the stat-cache. A
     /// partial walk that persisted a fresh checkpoint would make the next walk
     /// trust missing entries as "unchanged" and silently drop a real edit.
