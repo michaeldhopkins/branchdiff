@@ -2,8 +2,10 @@
 
 use ratatui_image::picker::Picker;
 
-/// Environment variables a terminal multiplexer sets; each swallows the query.
-const MULTIPLEXER_VARS: [&str; 3] = ["ZELLIJ", "TMUX", "STY"];
+/// Environment variables set by terminal multiplexers that swallow capability
+/// queries. `TMUX` is omitted because `ratatui_image::picker::Picker::from_query_stdio`
+/// handles tmux passthrough and falls back to halfblocks on error or timeout.
+const MULTIPLEXER_VARS: [&str; 2] = ["ZELLIJ", "STY"];
 
 /// Whether `TERM` leaves room for an answer. Windows consoles do not set `TERM`
 /// and still answer, so an unset one is asked there; elsewhere an unset, empty
@@ -75,9 +77,10 @@ mod tests {
 
     #[test]
     fn each_multiplexer_variable_alone_marks_a_multiplexer() {
-        for name in ["ZELLIJ", "TMUX", "STY"] {
+        for name in ["ZELLIJ", "STY"] {
             assert!(in_multiplexer(|var| var == name), "{name}");
         }
+        assert!(!in_multiplexer(|var| var == "TMUX"));
         assert!(!in_multiplexer(|_| false));
         assert!(!in_multiplexer(|var| var == "TERM"));
     }

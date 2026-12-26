@@ -65,6 +65,33 @@ pub(crate) fn parse_numstat_binaries(output: &str) -> HashSet<String> {
     binaries
 }
 
+/// Verify and consume a leading `<oid> commit <size>\n<body>\n` entry from a
+/// `git cat-file --batch` stream. Returns `true` only when the queried object
+/// resolved to a commit and its full body and trailing newline were read.
+pub(crate) fn verify_cat_file_commit_header<R: BufRead>(reader: &mut R) -> bool {
+    let mut header_line = String::new();
+    if reader.read_line(&mut header_line).unwrap_or(0) == 0 {
+        return false;
+    }
+    let header = header_line.trim_end();
+    let parts: Vec<&str> = header.split(' ').collect();
+    let [oid, obj_type, size] = parts.as_slice() else {
+        return false;
+    };
+    if *obj_type != "commit" || oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let Ok(size) = size.parse::<u64>() else {
+        return false;
+    };
+    let mut body = Vec::new();
+    if reader.by_ref().take(size).read_to_end(&mut body).is_err() || body.len() as u64 != size {
+        return false;
+    }
+    let mut trailing = [0u8; 1];
+    reader.read_exact(&mut trailing).is_ok()
+}
+
 /// Read `git cat-file --batch` responses, one per requested path, in order.
 ///
 /// - Blob: `<sha> blob <size>\n<content>\n`
@@ -76,13 +103,30 @@ pub(crate) fn read_cat_file_batch<R: BufRead>(
     reader: &mut R,
     file_paths: &[&str],
 ) -> HashMap<String, String> {
+    read_cat_file_batch_inner(reader, file_paths).0
+}
+
+/// Same as [`read_cat_file_batch`], returning `None` if the stream ends early
+/// or truncates a response body before all requested paths are read.
+pub(crate) fn read_cat_file_batch_complete<R: BufRead>(
+    reader: &mut R,
+    file_paths: &[&str],
+) -> Option<HashMap<String, String>> {
+    let (results, complete) = read_cat_file_batch_inner(reader, file_paths);
+    complete.then_some(results)
+}
+
+fn read_cat_file_batch_inner<R: BufRead>(
+    reader: &mut R,
+    file_paths: &[&str],
+) -> (HashMap<String, String>, bool) {
     let mut results = HashMap::with_capacity(file_paths.len());
     let mut header_line = String::new();
 
     for &path in file_paths {
         header_line.clear();
         if reader.read_line(&mut header_line).unwrap_or(0) == 0 {
-            break;
+            return (results, false);
         }
         let header = header_line.trim_end();
 
@@ -114,17 +158,19 @@ pub(crate) fn read_cat_file_batch<R: BufRead>(
         let mut content_buf = Vec::new();
         let read = reader.by_ref().take(size).read_to_end(&mut content_buf);
         if read.is_err() || content_buf.len() as u64 != size {
-            break;
+            return (results, false);
         }
         let mut trailing = [0u8; 1];
-        let _ = reader.read_exact(&mut trailing);
+        if reader.read_exact(&mut trailing).is_err() {
+            return (results, false);
+        }
 
         if *obj_type == "blob" {
             results.insert(path.to_string(), String::from_utf8_lossy(&content_buf).into_owned());
         }
     }
 
-    results
+    (results, true)
 }
 
 #[cfg(test)]
@@ -191,5 +237,19 @@ mod tests {
     fn cat_file_batch_stops_at_a_truncated_body() {
         let got = read_cat_file_batch(&mut &b"abc blob 10\nshort"[..], &["a", "b"]);
         assert!(got.is_empty());
+        assert!(read_cat_file_batch_complete(&mut &b"abc blob 10\nshort"[..], &["a"]).is_none());
+    }
+
+    #[test]
+    fn verify_commit_header_accepts_commits_and_rejects_missing_or_wrong_types() {
+        let valid = b"abcdef1234 commit 4\nbody\n123456 blob 2\nhi\n";
+        let mut cursor = std::io::Cursor::new(&valid[..]);
+        assert!(verify_cat_file_commit_header(&mut cursor));
+        let blobs = read_cat_file_batch_complete(&mut cursor, &["f.txt"]).unwrap();
+        assert_eq!(blobs.get("f.txt").map(String::as_str), Some("hi"));
+
+        assert!(!verify_cat_file_commit_header(&mut &b"abcdef missing\n"[..]));
+        assert!(!verify_cat_file_commit_header(&mut &b"abcdef tree 2\nhi\n"[..]));
+        assert!(!verify_cat_file_commit_header(&mut &b"abcdef commit 10\nshort"[..]));
     }
 }

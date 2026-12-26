@@ -1,14 +1,19 @@
 //! File content and binary-file queries for the git backend.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Cursor, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use vcs_runner::{is_transient_error as vcs_is_transient, run_git, run_git_with_retry};
+use vcs_runner::{Cmd, is_transient_error as vcs_is_transient, run_git, run_git_with_retry};
 
-use super::parse::{parse_numstat_binaries, read_cat_file_batch};
+use super::parse::{
+    parse_numstat_binaries, read_cat_file_batch, read_cat_file_batch_complete,
+    verify_cat_file_commit_header,
+};
 
 /// Get file content at a specific ref (commit, branch, or index).
 /// Use `:path` for staged content (index).
@@ -79,6 +84,58 @@ pub(super) fn batch_file_contents(
     let _ = child.wait();
 
     results
+}
+
+/// Fetch content of multiple files at a committed git object via
+/// `git --git-dir <git_dir> cat-file --batch`, respecting `cancel`.
+///
+/// Queries `git_commit` itself first so callers can tell the difference between
+/// a path genuinely absent from that commit and a commit/repo git could not
+/// read. Returns `None` on cancellation, spawn/exit failure, missing or
+/// non-commit `git_commit`, or truncated output.
+pub(crate) fn batch_commit_file_contents(
+    git_dir: &Path,
+    file_paths: &[&str],
+    git_commit: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Option<HashMap<String, String>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if file_paths.is_empty() {
+        return Some(HashMap::new());
+    }
+
+    let mut stdin_bytes = Vec::with_capacity(
+        git_commit.len()
+            + 1
+            + file_paths.iter().map(|p| git_commit.len() + p.len() + 2).sum::<usize>(),
+    );
+    stdin_bytes.extend_from_slice(git_commit.as_bytes());
+    stdin_bytes.push(b'\n');
+    for path in file_paths {
+        stdin_bytes.extend_from_slice(git_commit.as_bytes());
+        stdin_bytes.push(b':');
+        stdin_bytes.extend_from_slice(path.as_bytes());
+        stdin_bytes.push(b'\n');
+    }
+
+    let output = Cmd::new("git")
+        .in_dir(git_dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("--git-dir")
+        .arg(git_dir)
+        .args(["cat-file", "--batch"])
+        .stdin(stdin_bytes)
+        .cancel(Arc::clone(cancel))
+        .run()
+        .ok()?;
+
+    let mut cursor = Cursor::new(output.stdout.as_slice());
+    if !verify_cat_file_commit_header(&mut cursor) {
+        return None;
+    }
+    read_cat_file_batch_complete(&mut cursor, file_paths)
 }
 
 /// Get working tree file content.

@@ -575,7 +575,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let live_manifest =
             fs::read_to_string(root.join("tests/perf.toml")).expect("read live manifest");
-        let tighter_manifest = live_manifest.replacen("processes = 61", "processes = 1", 1);
+        let tighter_manifest = live_manifest.replacen("processes = 12", "processes = 1", 1);
 
         let tmp = TempDir::new().expect("tempdir");
         run_cmd(tmp.path(), "git", &["init", "-q", "-b", "main"]);
@@ -611,7 +611,7 @@ mod tests {
             String::from_utf8_lossy(&tighter_out.stderr)
         );
         assert!(
-            combined.contains("processes 61 is looser than the baseline 1"),
+            combined.contains("processes 12 is looser than the baseline 1"),
             "expected looser-than-baseline error, got:\n{combined}"
         );
 

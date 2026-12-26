@@ -12,11 +12,13 @@ use super::jj_revset::{
     TRUNK_REMOTE_PREFERENCE, local_trunk_bookmark, pick_trunk_remote, revset_commit_count,
     revset_commit_count_checked, revset_committer_epoch, revset_resolves,
 };
+mod batch;
 mod bookmark;
 mod fingerprint;
 mod highlight;
 mod parse;
 mod refresh;
+mod rev_meta;
 mod stack;
 mod unified_diff;
 
@@ -28,14 +30,12 @@ use highlight::{JjHighlightPlan, validate_highlight_revset};
 pub(crate) use parse::{ChangedFile, parse_binary_from_stat, parse_jj_summary, parse_rev_metadata};
 #[cfg(any(test, fuzzing))]
 pub(crate) use parse::{parse_highlight_log, parse_rename};
-#[cfg(test)]
-use stack::resolve_fork_point;
-#[cfg(test)]
-use stack::resolve_orphaned_tip;
 use stack::{
-    Anchors, compute_stack_position, get_change_id_static, joined, resolve_anchors,
-    resolve_fork_and_tips, resolve_jj_op_store, resolve_stack_tip,
+    Anchors, get_change_id_static, joined, resolve_anchors, resolve_fork_and_tips,
+    resolve_jj_op_store, resolve_stack_tip,
 };
+#[cfg(test)]
+use stack::{compute_stack_position, resolve_fork_point, resolve_orphaned_tip};
 
 /// Prepend `--ignore-working-copy` to skip jj's auto-snapshot.
 /// Only a diff of committed revisions that must include edits in `@` needs a snapshot;
@@ -51,8 +51,7 @@ use crate::diff::{DiffInput, FileDiff, compute_four_way_diff, compute_four_way_d
 use crate::image_diff::is_image_file;
 use crate::limits::DiffMetrics;
 use crate::vcs::{
-    ComparisonContext, DiffBase, RefreshResult, StackPosition, VcsBackend, VcsEventType,
-    VcsOptions, VcsWatchPaths,
+    ComparisonContext, DiffBase, RefreshResult, VcsBackend, VcsEventType, VcsOptions, VcsWatchPaths,
 };
 
 /// Jujutsu (jj) backend for branchdiff.
@@ -470,10 +469,10 @@ impl JjVcs {
         // skipped, `base_files` would stay empty, and every file on disk would
         // read as an addition with no deletions. Without a base there is nothing
         // to diff against, so say so.
-        let base_id = self
-            .commit_id_of(effective_from)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("could not resolve base revision {effective_from:?}"))?;
+        let (base_id, base_commit) = rev_meta::resolve_commit_with_id(
+            &self.repo_path, effective_from, cancel,
+        )
+        .ok_or_else(|| anyhow::anyhow!("could not resolve base revision {effective_from:?}"))?;
         let mut m = self.disk_manifest.lock().unwrap_or_else(|e| e.into_inner());
 
         if m.base != base_id {
@@ -498,6 +497,7 @@ impl JjVcs {
         {
             let base_set: HashSet<&str> = m.base_files.iter().map(String::as_str).collect();
             let checkpoint = m.checkpoint;
+            let mut uncached: Vec<String> = Vec::new();
             for entry in ignore::WalkBuilder::new(&self.repo_path)
                 .hidden(false)
                 .filter_entry(|e| {
@@ -528,24 +528,42 @@ impl JjVcs {
                 // cold pass it means jj never snapshotted the file (it refuses
                 // some), and on a warm pass it means the file is new since the
                 // last walk. Both must be checked, not assumed identical.
-                let cached = (mtime < checkpoint).then(|| m.differs.get(&path)).flatten();
-                let differs = if let Some(&verdict) = cached {
-                    verdict
+                if let Some(&verdict) = (mtime < checkpoint).then(|| m.differs.get(&path)).flatten()
+                {
+                    new_differs.insert(path.clone(), verdict);
+                    if verdict {
+                        changed.push(ChangedFile { path, old_path: None });
+                    }
                 } else {
+                    uncached.push(path);
+                }
+            }
+
+            if !cancel.load(Ordering::Relaxed) && !uncached.is_empty() {
+                let to_fetch: Vec<&str> =
+                    uncached.iter().map(String::as_str).filter(|p| base_set.contains(*p)).collect();
+                let batched_base =
+                    batch::prefetch_base_paths(&self.repo_path, &base_commit, &to_fetch, cancel);
+                for path in uncached {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     self.base_read_count.fetch_add(1, Ordering::Relaxed);
                     let disk = crate::vcs::shared::read_working_file(&self.repo_path, &path)
                         .ok()
                         .flatten();
-                    let base = if base_set.contains(path.as_str()) {
-                        file_content_no_snapshot(&self.repo_path, &path, effective_from, cancel)
-                    } else {
+                    let base = if !base_set.contains(path.as_str()) {
                         None // not in the base tree ⇒ an addition
+                    } else if let Some(ref map) = batched_base {
+                        map.get(&path).cloned()
+                    } else {
+                        file_content_no_snapshot(&self.repo_path, &path, effective_from, cancel)
                     };
-                    disk.as_deref() != base.as_deref()
-                };
-                new_differs.insert(path.clone(), differs);
-                if differs {
-                    changed.push(ChangedFile { path, old_path: None });
+                    let differs = disk.as_deref() != base.as_deref();
+                    new_differs.insert(path.clone(), differs);
+                    if differs {
+                        changed.push(ChangedFile { path, old_path: None });
+                    }
                 }
             }
 
@@ -646,6 +664,7 @@ impl JjVcs {
     /// Fetch bookmarks and change_id for a revision in a single command,
     /// using `--ignore-working-copy` to avoid redundant auto-snapshots.
     /// Returns (change_id, display_label).
+    #[cfg(test)]
     fn rev_metadata_no_snapshot(&self, rev: &str) -> (String, String) {
         let template =
             r#"bookmarks ++ "\0" ++ change_id.short(12) ++ "\0" ++ change_id.shortest(4)"#;
@@ -688,13 +707,9 @@ fn file_content_no_snapshot(
 }
 
 fn process_jj_file(
-    repo_path: &Path,
-    from_rev: &str,
+    target: &batch::FileReadTarget<'_>,
     changed: &ChangedFile,
     binary_files: &HashSet<String>,
-    tip_rev: Option<&str>,
-    at_rev: &str,
-    read_from_disk: bool,
     bookmark_changed_files: Option<&HashSet<String>>,
     highlight_plan: Option<&JjHighlightPlan>,
     cancel: &Arc<AtomicBool>,
@@ -710,46 +725,9 @@ fn process_jj_file(
         return FileProcessResult::Binary { path: changed.path.clone() };
     }
 
-    // Each `jj file show` is a separate subprocess and can take seconds for
-    // large files. The cancel flag is plumbed into the subprocess itself
-    // (via run_jj_cancellable inside file_content_no_snapshot), so a slow
-    // file read gets killed mid-flight — not only between reads.
-    //
-    // The base and parent reads are independent, so they run side by side. The
-    // parent is for the committed/staged boundary: try the current path, fall back
-    // to old_path for files renamed in the current commit. `at_rev` is `@`, or the
-    // re-anchored sibling tip when `@` is an orphaned empty commit (parent `(<at_rev>)-`).
-    let base_path = changed.old_path.as_deref().unwrap_or(&changed.path);
-    let at_parent = format!("({at_rev})-");
-    // Scoped thread, not rayon::join: a serial run must not create rayon's global pool.
-    let (base, parent) = std::thread::scope(|scope| {
-        let base = scope.spawn(|| file_content_no_snapshot(repo_path, base_path, from_rev, cancel));
-        let parent = file_content_no_snapshot(repo_path, &changed.path, &at_parent, cancel)
-            .or_else(|| {
-                changed
-                    .old_path
-                    .as_deref()
-                    .and_then(|old| file_content_no_snapshot(repo_path, old, &at_parent, cancel))
-            });
-        (joined(base), parent)
-    });
-    if cancel.load(Ordering::Relaxed) {
+    let Some(contents) = batch::read_file_revisions(target, changed, cancel) else {
         return FileProcessResult::Cancelled;
-    }
-
-    // The working ("current") side of the diff comes from disk — no snapshot
-    // required, so branchdiff never churns the oplog. A committed `at_rev` (the
-    // orphaned-tip / stack / `--head` case) is a WC-agnostic jj read.
-    let index = if read_from_disk {
-        crate::vcs::shared::read_working_file(repo_path, &changed.path).ok().flatten()
-    } else {
-        file_content_no_snapshot(repo_path, &changed.path, at_rev, cancel)
     };
-    if cancel.load(Ordering::Relaxed) {
-        return FileProcessResult::Cancelled;
-    }
-    let tip_content =
-        tip_rev.and_then(|tip| file_content_no_snapshot(repo_path, &changed.path, tip, cancel));
 
     // When tip_rev is None (@ is at tip), working == index.
     // When tip_rev is Some, working is the tip content — even if None (file
@@ -757,17 +735,17 @@ fn process_jj_file(
     // per-commit coloring into a flat DeletedStaged block. A proper fix needs
     // a new code path that preserves base/head/index provenance while marking
     // the file as eventually-deleted.
-    let working = match tip_rev {
-        Some(_) => tip_content.as_deref(),
-        None => index.as_deref(),
+    let working = match target.tip_rev {
+        Some(_) => contents.tip.as_deref(),
+        None => contents.index.as_deref(),
     };
 
     let mut file_diff = compute_four_way_diff_cancellable(
         DiffInput {
             path: &changed.path,
-            base: base.as_deref(),
-            head: parent.as_deref(),
-            index: index.as_deref(),
+            base: contents.base.as_deref(),
+            head: contents.parent.as_deref(),
+            index: contents.index.as_deref(),
             working,
             old_path: changed.old_path.as_deref(),
         },
@@ -781,11 +759,11 @@ fn process_jj_file(
 
     if let Some(plan) = highlight_plan {
         file_diff.highlight = plan.compute_for_file(
-            repo_path,
+            target.repo_path,
             &file_diff,
             &changed.path,
             changed.old_path.as_deref(),
-            base.as_deref(),
+            contents.base.as_deref(),
             working,
             cancel,
         );

@@ -31,6 +31,7 @@ pub use commands::{
     get_merge_base_preferring_origin_for, get_repo_root, get_working_tree_bytes,
     has_merge_conflicts, is_binary_file, is_binary_file_between, is_index_locked,
 };
+pub(crate) use content::batch_commit_file_contents;
 
 /// Git backend for branchdiff.
 pub struct GitVcs {
