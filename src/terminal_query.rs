@@ -81,4 +81,30 @@ mod tests {
         assert!(!in_multiplexer(|_| false));
         assert!(!in_multiplexer(|var| var == "TERM"));
     }
+
+    #[test]
+    fn tmux_with_normal_term_is_queried_while_zellij_and_screen_are_skipped() {
+        for windows in [false, true] {
+            for term in [Some("tmux-256color"), Some("xterm-256color")] {
+                assert!(
+                    should_query_terminal(term, in_multiplexer(|var| var == "TMUX"), windows),
+                    "TMUX with {term:?} (windows={windows}) should be queried"
+                );
+            }
+            for name in ["ZELLIJ", "STY"] {
+                assert!(
+                    !should_query_terminal(
+                        Some("xterm-256color"),
+                        in_multiplexer(|var| var == name),
+                        windows,
+                    ),
+                    "{name} should not be queried"
+                );
+            }
+        }
+        assert!(
+            !should_query_terminal(Some("dumb"), in_multiplexer(|var| var == "TMUX"), false),
+            "dumb TERM inside TMUX must still not be queried"
+        );
+    }
 }

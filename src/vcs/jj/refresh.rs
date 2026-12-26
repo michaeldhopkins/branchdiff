@@ -576,4 +576,195 @@ mod tests {
             single.lines.iter().map(|l| l.content.as_str()).collect::<Vec<_>>()
         );
     }
+
+    #[cfg(unix)]
+    fn find_on_path(name: &str) -> PathBuf {
+        let path_var = std::env::var_os("PATH").expect("PATH");
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        panic!("binary `{name}` not found on PATH");
+    }
+
+    #[cfg(unix)]
+    fn run_with_vcs_log_stubs(test_name: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let stub_dir = tempfile::tempdir().unwrap();
+        let log_file = stub_dir.path().join("vcs.log");
+        std::fs::write(&log_file, "").unwrap();
+        for bin in ["jj", "git"] {
+            let real = find_on_path(bin);
+            let script = format!(
+                "#!/bin/sh\nprintf '%s %s\\n' \"{bin}\" \"$*\" >> \"$BRANCHDIFF_VCS_LOG\"\nexec \"{}\" \"$@\"\n",
+                real.display()
+            );
+            let dst = stub_dir.path().join(bin);
+            std::fs::write(&dst, script).unwrap();
+            let mut perms = std::fs::metadata(&dst).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&dst, perms).unwrap();
+        }
+        let orig_path = std::env::var_os("PATH").unwrap_or_default();
+        let mut paths = vec![stub_dir.path().to_path_buf()];
+        paths.extend(std::env::split_paths(&orig_path));
+        let joined_path = std::env::join_paths(paths).unwrap();
+
+        let exe = std::env::current_exe().unwrap();
+        let out = Command::new(&exe)
+            .args(["--exact", test_name, "--nocapture"])
+            .env("PATH", joined_path)
+            .env("BRANCHDIFF_VCS_LOG", &log_file)
+            .env("JJ_USER", "Test")
+            .env("JJ_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "probe {test_name} failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_batches_git_blob_reads_instead_of_per_file_jj_file_show() {
+        use crate::diff::LineSource;
+
+        if !jj_available() {
+            return;
+        }
+        let Some(log_path) = std::env::var_os("BRANCHDIFF_VCS_LOG") else {
+            run_with_vcs_log_stubs(
+                "vcs::jj::refresh::tests::refresh_batches_git_blob_reads_instead_of_per_file_jj_file_show",
+            );
+            return;
+        };
+        let log_path = PathBuf::from(log_path);
+
+        // 1. Colocated repo with base != parent (2 commits above local `main`):
+        //    edits, multi-stage edits, rename+edit, deletion, and additions.
+        let temp = tempfile::TempDir::new().unwrap();
+        let repo = temp.path();
+        jj(repo, &["git", "init", "--colocate"]);
+        std::fs::write(repo.join("edit_a.txt"), "a1\na2\n").unwrap();
+        std::fs::write(repo.join("edit_b.txt"), "b1\nb2\n").unwrap();
+        std::fs::write(repo.join("edit_c.txt"), "c1\nc2\n").unwrap();
+        std::fs::write(repo.join("rename_old.txt"), "r1\nr2\nr3\nr4\n").unwrap();
+        std::fs::write(repo.join("delete_me.txt"), "gone1\ngone2\n").unwrap();
+        jj(repo, &["commit", "-m", "seed"]);
+        jj(repo, &["bookmark", "set", "main", "-r", "@-"]);
+
+        // First branch commit (will be `(@)-`, distinct from `main`).
+        std::fs::write(repo.join("edit_a.txt"), "a1\na2-committed\n").unwrap();
+        jj(repo, &["commit", "-m", "committed edit"]);
+
+        // Working copy edits: edit, rename+edit, delete, add.
+        std::fs::write(repo.join("edit_a.txt"), "a1\na2-committed\na3-staged\n").unwrap();
+        std::fs::write(repo.join("edit_b.txt"), "b1\nb2-staged\n").unwrap();
+        std::fs::write(repo.join("edit_c.txt"), "c1\nc2-staged\n").unwrap();
+        std::fs::rename(repo.join("rename_old.txt"), repo.join("rename_new.txt")).unwrap();
+        std::fs::write(repo.join("rename_new.txt"), "r1\nr2\nr3\nr4-renamed\n").unwrap();
+        std::fs::remove_file(repo.join("delete_me.txt")).unwrap();
+        std::fs::write(repo.join("added_1.txt"), "new-one\n").unwrap();
+        std::fs::write(repo.join("added_2.txt"), "new-two\n").unwrap();
+
+        let vcs = JjVcs::new(repo.to_path_buf()).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        std::fs::write(&log_path, "").unwrap();
+        let refresh = vcs.refresh(&cancel).unwrap();
+        let log = std::fs::read_to_string(&log_path).unwrap();
+
+        let jj_file_shows: Vec<&str> =
+            log.lines().filter(|l| l.starts_with("jj ") && l.contains("file show")).collect();
+        let git_cat_batches: Vec<&str> =
+            log.lines().filter(|l| l.starts_with("git ") && l.contains("cat-file --batch")).collect();
+        assert!(
+            jj_file_shows.is_empty(),
+            "expected 0 `jj file show` calls on git-backed jj refresh, got {}:\n{log}",
+            jj_file_shows.len()
+        );
+        assert!(
+            (1..=2).contains(&git_cat_batches.len()),
+            "expected 1..=2 `git cat-file --batch` calls, got {}:\n{log}",
+            git_cat_batches.len()
+        );
+
+        let find_file = |name: &str| {
+            refresh
+                .files
+                .iter()
+                .find(|f| f.lines.first().and_then(|l| l.file_path.as_deref()) == Some(name))
+                .unwrap_or_else(|| panic!("missing diff for {name}"))
+        };
+        let edit_a = find_file("edit_a.txt");
+        assert!(
+            edit_a.lines.iter().any(|l| l.source == LineSource::Committed && l.content == "a2-committed"),
+            "edit_a should retain Committed provenance: {:?}",
+            edit_a.lines
+        );
+        assert!(
+            edit_a.lines.iter().any(|l| l.source == LineSource::Staged && l.content == "a3-staged"),
+            "edit_a should retain Staged provenance: {:?}",
+            edit_a.lines
+        );
+        let renamed = find_file("rename_new.txt");
+        assert!(
+            renamed.lines[0].content.contains("rename_old.txt"),
+            "rename header should reference old path: {:?}",
+            renamed.lines[0]
+        );
+        assert!(renamed.lines.iter().any(|l| l.content == "r4-renamed"));
+        let deleted = find_file("delete_me.txt");
+        assert!(deleted.lines[0].content.contains("(deleted"));
+        assert!(deleted.lines.iter().any(|l| l.content == "gone1"));
+        assert!(find_file("added_1.txt").lines.iter().any(|l| l.content == "new-one"));
+        assert!(find_file("added_2.txt").lines.iter().any(|l| l.content == "new-two"));
+
+        // 2. Secondary workspace (no local `.git` dir; `.jj/repo` points to shared repo).
+        let ws_parent = tempfile::tempdir().unwrap();
+        let ws_dir = ws_parent.path().join("secondary");
+        jj(repo, &["workspace", "add", &ws_dir.to_string_lossy()]);
+        std::fs::write(ws_dir.join("edit_a.txt"), "a1\nws-edit-a\n").unwrap();
+        std::fs::write(ws_dir.join("edit_b.txt"), "b1\nws-edit-b\n").unwrap();
+        std::fs::write(ws_dir.join("edit_c.txt"), "c1\nws-edit-c\n").unwrap();
+        std::fs::remove_file(ws_dir.join("delete_me.txt")).unwrap();
+        std::fs::write(ws_dir.join("ws_added.txt"), "ws-new\n").unwrap();
+
+        let ws_vcs = JjVcs::new(ws_dir.clone()).unwrap();
+        assert!(!ws_dir.join(".git").exists(), "secondary workspace has no local .git");
+        std::fs::write(&log_path, "").unwrap();
+        let ws_refresh = ws_vcs.refresh(&cancel).unwrap();
+        let ws_log = std::fs::read_to_string(&log_path).unwrap();
+
+        let ws_file_shows: Vec<&str> =
+            ws_log.lines().filter(|l| l.starts_with("jj ") && l.contains("file show")).collect();
+        let ws_cat_batches: Vec<&str> = ws_log
+            .lines()
+            .filter(|l| l.starts_with("git ") && l.contains("cat-file --batch"))
+            .collect();
+        assert!(
+            ws_file_shows.is_empty(),
+            "expected 0 `jj file show` calls in secondary workspace, got {}:\n{ws_log}",
+            ws_file_shows.len()
+        );
+        assert!(
+            !ws_cat_batches.is_empty(),
+            "expected `git cat-file --batch` in secondary workspace:\n{ws_log}"
+        );
+        let ws_find = |name: &str| {
+            ws_refresh
+                .files
+                .iter()
+                .find(|f| f.lines.first().and_then(|l| l.file_path.as_deref()) == Some(name))
+                .unwrap_or_else(|| panic!("secondary workspace missing diff for {name}"))
+        };
+        assert!(ws_find("edit_a.txt").lines.iter().any(|l| l.content == "ws-edit-a"));
+        assert!(ws_find("delete_me.txt").lines[0].content.contains("(deleted"));
+        assert!(ws_find("ws_added.txt").lines.iter().any(|l| l.content == "ws-new"));
+    }
 }
