@@ -385,6 +385,10 @@ impl JjVcs {
 }
 
 #[cfg(test)]
+#[path = "refresh_batch_tests.rs"]
+mod batch_tests;
+
+#[cfg(test)]
 mod tests {
     use std::process::Command;
 
