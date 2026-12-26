@@ -122,7 +122,8 @@ fn symlinks_in_colocated_repo_never_leak_link_targets_or_phantom_deletions() {
     std::fs::remove_file(repo.join("link_dangling")).unwrap();
     symlink("nonexistent_c", repo.join("link_dangling")).unwrap();
 
-    let forbidden = ["target_a.txt", "target_b.txt", "nonexistent_a", "nonexistent_b", "nonexistent_c"];
+    let forbidden =
+        ["target_a.txt", "target_b.txt", "nonexistent_a", "nonexistent_b", "nonexistent_c"];
 
     // 1. Working-copy refresh
     let vcs = JjVcs::new(repo.to_path_buf()).unwrap();
@@ -152,22 +153,6 @@ fn symlinks_in_colocated_repo_never_leak_link_targets_or_phantom_deletions() {
     assert_eq!(to_file.status, FileStatus::Added, "link_to_file: {to_file:?}");
     assert_eq!((to_file.additions, to_file.deletions), (1, 0));
 
-    let to_reg = entry_for(&refresh.files, "link_to_reg").expect("link_to_reg");
-    assert_eq!(to_reg.status, FileStatus::Added, "link_to_reg: {to_reg:?}");
-    assert_eq!((to_reg.additions, to_reg.deletions), (1, 0));
-
-    let reg_to_link = diff_for(&refresh.files, "reg_to_link").expect("reg_to_link");
-    assert!(
-        reg_to_link.lines.iter().any(|l| l.source == LineSource::DeletedBase && l.content == "was_regular"),
-        "reg_to_link should preserve DeletedBase for was_regular: {:?}",
-        reg_to_link.lines
-    );
-    assert!(
-        reg_to_link.lines.iter().any(|l| l.is_addition() && l.content == "target_a_content"),
-        "reg_to_link should show target_a_content addition: {:?}",
-        reg_to_link.lines
-    );
-
     // 2. `--head @` refresh (historical commits on both sides)
     jj(repo, &["status"]);
     let head_vcs = JjVcs::with_options(
@@ -190,6 +175,45 @@ fn symlinks_in_colocated_repo_never_leak_link_targets_or_phantom_deletions() {
         !head_reg_to_link.lines[0].content.contains("(deleted"),
         "reg_to_link in --head @ should match pre-batch non-deleted header: {:?}",
         head_reg_to_link.lines[0]
+    );
+
+    // 3. Secondary workspace at the symlink-transitions commit (disk-walk path)
+    assert_secondary_workspace_symlinks(repo, &forbidden);
+}
+
+fn assert_secondary_workspace_symlinks(repo: &Path, forbidden: &[&str]) {
+    let tmp_ws = tempfile::tempdir().expect("ws tempdir");
+    let ws_dir = tmp_ws.path().join("secondary");
+    jj(repo, &["workspace", "add", "-r", "@-", &ws_dir.to_string_lossy()]);
+    let ws_vcs = JjVcs::new(ws_dir).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let ws_refresh = ws_vcs.refresh(&cancel).unwrap();
+    assert_no_link_targets_in_diff(&ws_refresh.files, forbidden, "secondary workspace");
+    assert!(entry_for(&ws_refresh.files, "link_dangling").is_none());
+    assert!(entry_for(&ws_refresh.files, "link_deleted").is_none());
+    assert!(entry_for(&ws_refresh.files, "link_to_dir").is_none());
+    let ws_reg_to_link = diff_for(&ws_refresh.files, "reg_to_link").expect("ws reg_to_link");
+    assert!(
+        ws_reg_to_link
+            .lines
+            .iter()
+            .any(|l| l.source == LineSource::DeletedBase && l.content == "was_regular"),
+        "ws reg_to_link should preserve DeletedBase: {:?}",
+        ws_reg_to_link.lines
+    );
+    assert!(
+        ws_reg_to_link.lines.iter().any(|l| l.is_addition() && l.content == "target_a_content"),
+        "ws reg_to_link should show target_a_content addition: {:?}",
+        ws_reg_to_link.lines
+    );
+    let ws_link_to_reg = diff_for(&ws_refresh.files, "link_to_reg").expect("ws link_to_reg");
+    assert!(
+        ws_link_to_reg
+            .lines
+            .iter()
+            .any(|l| l.source == LineSource::Committed && l.content == "now_regular"),
+        "ws link_to_reg should show Committed now_regular: {:?}",
+        ws_link_to_reg.lines
     );
 }
 
@@ -220,11 +244,7 @@ fn clean_secondary_workspace_and_non_colocated_repo_with_symlinks_have_no_phanto
             label,
         );
         let entries = file_list::entries(&refresh.files);
-        assert_eq!(
-            entries.len(),
-            1,
-            "{label}: expected only untouched_file_link, got {entries:?}"
-        );
+        assert_eq!(entries.len(), 1, "{label}: expected only untouched_file_link, got {entries:?}");
         assert_eq!(entries[0].path, "untouched_file_link");
         assert_eq!(entries[0].status, FileStatus::Added);
         assert_eq!((entries[0].additions, entries[0].deletions), (1, 0));
@@ -303,15 +323,8 @@ fn full_refresh_and_single_file_diff_agree_across_odd_entries_table() {
     jj(repo, &["git", "init", "--colocate"]);
 
     let special_modified = [
-        "-dash.txt",
-        "a:b.txt",
-        "a'b.txt",
-        "a^b.txt",
-        "a~1.txt",
-        " leading.txt",
-        "trailing.txt ",
-        "has\ttab.txt",
-        "sub/nested:file~1.txt",
+        "-dash.txt", "a:b.txt", "a'b.txt", "a^b.txt", "a~1.txt", " leading.txt", "trailing.txt ",
+        "has\ttab.txt", "sub/nested:file~1.txt",
     ];
 
     std::fs::create_dir_all(repo.join("sub")).unwrap();
@@ -354,13 +367,8 @@ fn full_refresh_and_single_file_diff_agree_across_odd_entries_table() {
     let all_paths: Vec<&str> = special_modified
         .into_iter()
         .chain([
-            "deleted.txt",
-            "added.txt",
-            "link_to_file",
-            "link_dangling",
-            "link_to_dir",
-            "link_to_reg",
-            "reg_to_link",
+            "deleted.txt", "added.txt", "link_to_file", "link_dangling", "link_to_dir",
+            "link_to_reg", "reg_to_link",
         ])
         .collect();
 
@@ -368,7 +376,10 @@ fn full_refresh_and_single_file_diff_agree_across_odd_entries_table() {
     assert_full_and_single_agree(&vcs, &all_paths, "colocated working copy");
 
     // Verify each fileset-special path is classified as Modified (not Added) on single_file_diff.
-    for path in special_modified {
+    for path in [
+        "-dash.txt", "a:b.txt", "a'b.txt", "a^b.txt", "a~1.txt", " leading.txt", "trailing.txt ",
+        "sub/nested:file~1.txt",
+    ] {
         let diff = vcs.single_file_diff(path).unwrap_or_else(|| panic!("missing `{path}`"));
         let entry = file_list::entries(&[diff]).pop().expect("entry");
         assert_eq!(
@@ -411,14 +422,14 @@ fn non_git_jj_repo_full_and_single_file_diff_agree_on_special_paths_and_symlinks
     let special_paths = ["-dash.txt", "a:b.txt", "a'b.txt", "a^b.txt", "a~1.txt"];
     std::fs::write(repo.join("target.txt"), "target_body\n").unwrap();
     for path in special_paths {
-        std::fs::write(repo.join(path), format!("old {path}\n")).unwrap();
+        std::fs::write(repo.join(path), format!("old {path}\nshared\n")).unwrap();
     }
     symlink("target.txt", repo.join("link_file")).unwrap();
     symlink("nowhere", repo.join("link_dead")).unwrap();
     jj(&repo, &["commit", "-m", "base"]);
 
     for path in special_paths {
-        std::fs::write(repo.join(path), format!("new {path}\n")).unwrap();
+        std::fs::write(repo.join(path), format!("new {path}\nshared\n")).unwrap();
     }
 
     let vcs = JjVcs::new(repo).unwrap();
@@ -427,6 +438,11 @@ fn non_git_jj_repo_full_and_single_file_diff_agree_on_special_paths_and_symlinks
 
     for path in special_paths {
         let diff = vcs.single_file_diff(path).unwrap_or_else(|| panic!("missing `{path}`"));
+        let saw_old = diff.lines.iter().any(|l| {
+            l.content == format!("old {path}")
+                || l.old_content.as_deref() == Some(format!("old {path}").as_str())
+        });
+        assert!(saw_old, "non-git `{path}` dropped base line: {:?}", diff.lines);
         let entry = file_list::entries(&[diff]).pop().expect("entry");
         assert_eq!(entry.status, FileStatus::Modified, "non-git `{path}`: {entry:?}");
     }

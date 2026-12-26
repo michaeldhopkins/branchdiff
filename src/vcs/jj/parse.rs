@@ -233,6 +233,26 @@ pub(super) fn coalesce_highlight_entries(
     raw_spans
 }
 
+/// Format a repo-relative path as a literal `root-file:"..."` jj fileset so
+/// paths starting with `-` or containing fileset syntax characters (`:`, `'`,
+/// `^`, `~`, whitespace, quotes, backslashes) are parsed as literal paths.
+pub(super) fn jj_root_file_fileset(path: &str) -> String {
+    let mut out = String::with_capacity(path.len() + 12);
+    out.push_str("root-file:\"");
+    for ch in path.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +361,15 @@ mod tests {
             brace_strings(remaining - 1, alphabet, buf);
             buf.pop();
         }
+    }
+
+    #[test]
+    fn jj_root_file_fileset_escapes_special_characters() {
+        assert_eq!(jj_root_file_fileset("-dash.txt"), "root-file:\"-dash.txt\"");
+        assert_eq!(jj_root_file_fileset("a:b.txt"), "root-file:\"a:b.txt\"");
+        assert_eq!(jj_root_file_fileset("a'b.txt"), "root-file:\"a'b.txt\"");
+        assert_eq!(jj_root_file_fileset("a^b.txt"), "root-file:\"a^b.txt\"");
+        assert_eq!(jj_root_file_fileset("a~1.txt"), "root-file:\"a~1.txt\"");
+        assert_eq!(jj_root_file_fileset("q\"b\\t\tn\nr\r"), "root-file:\"q\\\"b\\\\t\\tn\\nr\\r\"");
     }
 }

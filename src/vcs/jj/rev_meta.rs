@@ -12,7 +12,7 @@ use vcs_runner::run_jj_cancellable;
 
 use crate::vcs::StackPosition;
 
-use super::batch::{JjBatchContents, PrefetchTargets};
+use super::batch::{FileReadTarget, JjBatchContents, PrefetchTargets, read_file_revisions};
 use super::no_snapshot;
 use super::parse::{ChangedFile, parse_rev_metadata};
 use super::stack::{StackTip, compute_stack_position, joined};
@@ -255,6 +255,75 @@ pub(super) fn prepare_refresh_batch(
         current_branch: at_meta.label,
         stack_position,
         batch,
+    })
+}
+
+/// Inputs for [`prefetch_single_file`].
+pub(super) struct SingleFilePrefetchArgs<'a> {
+    pub(super) repo_path: &'a Path,
+    pub(super) effective_from: &'a str,
+    pub(super) at_rev: &'a str,
+    pub(super) tip_rev: Option<&'a str>,
+    pub(super) read_from_disk: bool,
+    pub(super) changed: &'a ChangedFile,
+}
+
+/// Resolve commit metadata and pre-fetch historical versions for one changed
+/// file, sharing the exact same batch path as [`prepare_refresh_batch`].
+pub(super) fn prefetch_single_file(
+    args: &SingleFilePrefetchArgs<'_>,
+    cancel: &Arc<AtomicBool>,
+) -> JjBatchContents {
+    let (from_commit, at_meta, tip_commit) = std::thread::scope(|scope| {
+        let from = scope.spawn(|| resolve_commit(args.repo_path, args.effective_from, cancel));
+        let at = scope.spawn(|| rev_full_metadata(args.repo_path, args.at_rev, cancel));
+        let tip =
+            scope.spawn(|| args.tip_rev.map(|rev| resolve_commit(args.repo_path, rev, cancel)));
+        (joined(from), joined(at), joined(tip))
+    });
+    JjBatchContents::prefetch(
+        args.repo_path,
+        std::slice::from_ref(args.changed),
+        &HashSet::new(),
+        PrefetchTargets {
+            from: &from_commit,
+            parent: &at_meta.single_parent,
+            at: (!args.read_from_disk).then_some(&at_meta.commit),
+            tip: tip_commit.as_ref(),
+        },
+        cancel,
+    )
+}
+
+/// Owned revision contents for a single-file refresh.
+pub(super) struct SingleFileContents {
+    pub(super) base: Option<String>,
+    pub(super) parent: Option<String>,
+    pub(super) index: Option<String>,
+    pub(super) tip: Option<String>,
+}
+
+/// Resolve commit metadata, pre-fetch via the shared git batch path, and read
+/// all four versions of one changed file.
+pub(super) fn read_single_file_contents(
+    args: &SingleFilePrefetchArgs<'_>,
+    cancel: &Arc<AtomicBool>,
+) -> Option<SingleFileContents> {
+    let batch = prefetch_single_file(args, cancel);
+    let target = FileReadTarget {
+        repo_path: args.repo_path,
+        from_rev: args.effective_from,
+        tip_rev: args.tip_rev,
+        at_rev: args.at_rev,
+        read_from_disk: args.read_from_disk,
+        batch: &batch,
+    };
+    let got = read_file_revisions(&target, args.changed, cancel)?;
+    Some(SingleFileContents {
+        base: got.base.map(std::borrow::Cow::into_owned),
+        parent: got.parent.map(std::borrow::Cow::into_owned),
+        index: got.index.map(std::borrow::Cow::into_owned),
+        tip: got.tip.map(std::borrow::Cow::into_owned),
     })
 }
 

@@ -22,7 +22,10 @@ mod rev_meta;
 mod stack;
 mod unified_diff;
 
-use super::shared::{FileProcessResult, assemble_results, process_files_parallel};
+use super::shared::{
+    FileProcessResult, assemble_results, process_files_parallel, read_working_file,
+};
+use batch::file_content_no_snapshot;
 #[cfg(test)]
 use bookmark::{boundary_revset, resolve_bookmark_boundary};
 use bookmark::{mark_bookmark_provenance, resolve_bookmark_boundary_for};
@@ -549,9 +552,7 @@ impl JjVcs {
                         break;
                     }
                     self.base_read_count.fetch_add(1, Ordering::Relaxed);
-                    let disk = crate::vcs::shared::read_working_file(&self.repo_path, &path)
-                        .ok()
-                        .flatten();
+                    let disk = read_working_file(&self.repo_path, &path).ok().flatten();
                     let base = if !base_set.contains(path.as_str()) {
                         None // not in the base tree ⇒ an addition
                     } else if let Some(ref map) = batched_base {
@@ -690,20 +691,6 @@ impl JjVcs {
     fn is_colocated(&self) -> bool {
         self.repo_path.join(".git").is_dir()
     }
-}
-
-/// Read file content at a revision without triggering auto-snapshot.
-/// Free function for use in parallel contexts (rayon).
-fn file_content_no_snapshot(
-    repo_path: &Path,
-    file_path: &str,
-    rev: &str,
-    cancel: &Arc<AtomicBool>,
-) -> Option<String> {
-    let args = no_snapshot(&["file", "show", "-r", rev, file_path]);
-    run_jj_cancellable(repo_path, &args, Arc::clone(cancel))
-        .ok()
-        .map(|o| o.stdout_lossy().into_owned())
 }
 
 fn process_jj_file(

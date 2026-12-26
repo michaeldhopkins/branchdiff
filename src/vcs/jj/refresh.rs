@@ -204,31 +204,6 @@ impl JjVcs {
         let changed = changed_files.iter().find(|f| f.path == file_path)?;
         let old_path = changed.old_path.as_deref();
 
-        let base_path = old_path.unwrap_or(file_path);
-        let base = file_content_no_snapshot(&self.repo_path, base_path, effective_from, &cancel);
-
-        let at_parent = format!("({at_rev})-");
-        let parent = file_content_no_snapshot(&self.repo_path, file_path, &at_parent, &cancel)
-            .or_else(|| {
-                old_path.and_then(|old| {
-                    file_content_no_snapshot(&self.repo_path, old, &at_parent, &cancel)
-                })
-            });
-
-        let index = if read_from_disk {
-            crate::vcs::shared::read_working_file(&self.repo_path, file_path).ok().flatten()
-        } else {
-            file_content_no_snapshot(&self.repo_path, file_path, at_rev, &cancel)
-        };
-        let tip_content = stack_tip.as_ref().and_then(|t| {
-            file_content_no_snapshot(&self.repo_path, file_path, &t.change_id, &cancel)
-        });
-        let has_tip = stack_tip.is_some();
-
-        if base.is_none() && index.is_none() && tip_content.is_none() {
-            return None;
-        }
-
         let is_binary = if read_from_disk {
             crate::vcs::shared::working_file_is_binary(&self.repo_path, file_path)
         } else {
@@ -238,13 +213,37 @@ impl JjVcs {
             return None;
         }
 
-        let working = if has_tip { tip_content.as_deref() } else { index.as_deref() };
+        let tip_rev = stack_tip.as_ref().map(|t| t.change_id.as_str());
+        let contents = rev_meta::read_single_file_contents(
+            &rev_meta::SingleFilePrefetchArgs {
+                repo_path: &self.repo_path,
+                effective_from,
+                at_rev,
+                tip_rev,
+                read_from_disk,
+                changed,
+            },
+            &cancel,
+        )?;
+
+        if contents.base.is_none()
+            && contents.parent.is_none()
+            && contents.index.is_none()
+            && contents.tip.is_none()
+        {
+            return None;
+        }
+
+        let working = match tip_rev {
+            Some(_) => contents.tip.as_deref(),
+            None => contents.index.as_deref(),
+        };
 
         let mut file_diff = compute_four_way_diff(DiffInput {
             path: file_path,
-            base: base.as_deref(),
-            head: parent.as_deref(),
-            index: index.as_deref(),
+            base: contents.base.as_deref(),
+            head: contents.parent.as_deref(),
+            index: contents.index.as_deref(),
             working,
             old_path,
         });
@@ -267,7 +266,7 @@ impl JjVcs {
                 &file_diff,
                 file_path,
                 old_path,
-                base.as_deref(),
+                contents.base.as_deref(),
                 working,
                 &cancel,
             );

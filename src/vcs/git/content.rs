@@ -11,8 +11,8 @@ use anyhow::Result;
 use vcs_runner::{Cmd, is_transient_error as vcs_is_transient, run_git, run_git_with_retry};
 
 use super::parse::{
-    parse_numstat_binaries, read_cat_file_batch, read_cat_file_batch_complete,
-    verify_cat_file_commit_header,
+    parse_numstat_binaries, read_cat_file_batch, read_cat_file_batch_with_modes,
+    read_cat_file_tree_modes, split_parent_and_name, verify_cat_file_commit_header,
 };
 
 /// Get file content at a specific ref (commit, branch, or index).
@@ -86,13 +86,15 @@ pub(super) fn batch_file_contents(
     results
 }
 
-/// Fetch content of multiple files at a committed git object via
-/// `git --git-dir <git_dir> cat-file --batch`, respecting `cancel`.
+/// Fetch content of multiple files at a committed git object via one
+/// `git --git-dir <git_dir> cat-file --batch` call, respecting `cancel`.
 ///
-/// Queries `git_commit` itself first so callers can tell the difference between
-/// a path genuinely absent from that commit and a commit/repo git could not
-/// read. Returns `None` on cancellation, spawn/exit failure, missing or
-/// non-commit `git_commit`, or truncated output.
+/// Streams the commit header (verifying the commit exists and discovering the
+/// hash length), each unique parent directory's raw tree object (for entry
+/// modes), and each requested path's object, then resolves each path through
+/// [`super::parse::historical_content_for_mode`]. Returns `None` on
+/// cancellation, invalid path shape, spawn/exit failure, missing or non-commit
+/// `git_commit`, or truncated/malformed output.
 pub(crate) fn batch_commit_file_contents(
     git_dir: &Path,
     file_paths: &[&str],
@@ -106,13 +108,40 @@ pub(crate) fn batch_commit_file_contents(
         return Some(HashMap::new());
     }
 
+    let mut parent_index: HashMap<&str, usize> = HashMap::new();
+    let mut parent_groups: Vec<(&str, HashMap<&[u8], &str>)> = Vec::new();
+    for &path in file_paths {
+        let (parent, name) = split_parent_and_name(path)?;
+        let idx = match parent_index.get(parent) {
+            Some(&i) => i,
+            None => {
+                let i = parent_groups.len();
+                parent_index.insert(parent, i);
+                parent_groups.push((parent, HashMap::new()));
+                i
+            }
+        };
+        parent_groups[idx].1.insert(name.as_bytes(), path);
+    }
+
     let mut stdin_bytes = Vec::with_capacity(
         git_commit.len()
             + 1
+            + parent_groups.iter().map(|(d, _)| git_commit.len() + d.len() + 8).sum::<usize>()
             + file_paths.iter().map(|p| git_commit.len() + p.len() + 2).sum::<usize>(),
     );
     stdin_bytes.extend_from_slice(git_commit.as_bytes());
     stdin_bytes.push(b'\n');
+    for (parent_dir, _) in &parent_groups {
+        stdin_bytes.extend_from_slice(git_commit.as_bytes());
+        if parent_dir.is_empty() {
+            stdin_bytes.extend_from_slice(b"^{tree}\n");
+        } else {
+            stdin_bytes.push(b':');
+            stdin_bytes.extend_from_slice(parent_dir.as_bytes());
+            stdin_bytes.push(b'\n');
+        }
+    }
     for path in file_paths {
         stdin_bytes.extend_from_slice(git_commit.as_bytes());
         stdin_bytes.push(b':');
@@ -132,10 +161,9 @@ pub(crate) fn batch_commit_file_contents(
         .ok()?;
 
     let mut cursor = Cursor::new(output.stdout.as_slice());
-    if !verify_cat_file_commit_header(&mut cursor) {
-        return None;
-    }
-    read_cat_file_batch_complete(&mut cursor, file_paths)
+    let oid_byte_len = verify_cat_file_commit_header(&mut cursor)?;
+    let modes = read_cat_file_tree_modes(&mut cursor, &parent_groups, oid_byte_len)?;
+    read_cat_file_batch_with_modes(&mut cursor, file_paths, &modes)
 }
 
 /// Get working tree file content.

@@ -11,13 +11,32 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::vcs::git::batch_commit_file_contents;
+use vcs_runner::run_jj_cancellable;
 
-use super::file_content_no_snapshot;
-use super::parse::ChangedFile;
+use crate::vcs::git::batch_commit_file_contents;
+use crate::vcs::git::parse::split_parent_and_name;
+
+use super::no_snapshot;
+use super::parse::{ChangedFile, jj_root_file_fileset};
 use super::rev_meta::ResolvedCommit;
 use super::stack::joined;
 use super::unified_diff::resolve_jj_git_dir;
+
+/// Read historical file content via `jj file show` without triggering
+/// auto-snapshot, used as the fallback for non-git stores, conflicted commits,
+/// or paths that cannot be batched.
+pub(super) fn file_content_no_snapshot(
+    repo_path: &Path,
+    file_path: &str,
+    rev: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Option<String> {
+    let fileset = jj_root_file_fileset(file_path);
+    let args = no_snapshot(&["file", "show", "-r", rev, "--", &fileset]);
+    run_jj_cancellable(repo_path, &args, Arc::clone(cancel))
+        .ok()
+        .map(|o| o.stdout_lossy().into_owned())
+}
 
 /// Result of looking up one path in a pre-fetched revision cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -368,7 +387,7 @@ fn fetch_commits<'a>(
 }
 
 fn can_batch_path(path: &str) -> bool {
-    !path.contains('\n') && !path.contains('\r')
+    !path.contains('\n') && !path.contains('\r') && split_parent_and_name(path).is_some()
 }
 
 #[cfg(test)]

@@ -65,31 +65,188 @@ pub(crate) fn parse_numstat_binaries(output: &str) -> HashSet<String> {
     binaries
 }
 
-/// Verify and consume a leading `<oid> commit <size>\n<body>\n` entry from a
-/// `git cat-file --batch` stream. Returns `true` only when the queried object
-/// resolved to a commit and its full body and trailing newline were read.
-pub(crate) fn verify_cat_file_commit_header<R: BufRead>(reader: &mut R) -> bool {
+/// Git tree entry modes relevant to historical file content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeEntryMode {
+    /// Regular file (`100644` or `100755`).
+    RegularFile,
+    /// Symbolic link (`120000`).
+    Symlink,
+    /// Directory / subtree (`040000` / `40000`).
+    Directory,
+    /// Submodule / gitlink (`160000`).
+    Submodule,
+    /// Any other unrecognized tree mode.
+    Other,
+}
+
+impl TreeEntryMode {
+    /// Parse an octal git tree entry mode (`"100644"`, `"100755"`, `"120000"`,
+    /// `"40000"` / `"040000"`, `"160000"`).
+    pub(crate) fn from_git_mode(mode: &str) -> Self {
+        match mode {
+            "100644" | "100755" => Self::RegularFile,
+            "120000" => Self::Symlink,
+            "40000" | "040000" => Self::Directory,
+            "160000" => Self::Submodule,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Decide the historical ("old") text version of a path from its git tree entry
+/// mode and raw blob payload.
+///
+/// Regular files (`100644`, `100755`) keep their blob text. Symlinks (`120000`)
+/// store their link target path in a git blob rather than file content, so they
+/// return `Some("")` — matching `jj file show`, which exits 0 with empty stdout
+/// on symlinks. Directories, submodules, unrecognized modes, and missing entries
+/// return `None`.
+pub(crate) fn historical_content_for_mode(
+    mode: Option<TreeEntryMode>,
+    blob_content: Option<String>,
+) -> Option<String> {
+    match mode {
+        Some(TreeEntryMode::RegularFile) => blob_content,
+        Some(TreeEntryMode::Symlink) => Some(String::new()),
+        Some(TreeEntryMode::Directory | TreeEntryMode::Submodule | TreeEntryMode::Other) | None => {
+            None
+        }
+    }
+}
+
+/// Split a normalized repo-relative path into `(parent_dir, entry_name)`.
+/// Root-level paths return `("", path)`. Rejects empty, leading/trailing slash,
+/// or `.`/`..`/empty segments so tree lookups never misaddress a parent tree.
+pub(crate) fn split_parent_and_name(path: &str) -> Option<(&str, &str)> {
+    if path.is_empty() || path.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+        return None;
+    }
+    match path.rsplit_once('/') {
+        Some((parent, name)) => Some((parent, name)),
+        None => Some(("", path)),
+    }
+}
+
+enum CatFileEntry {
+    Missing,
+    Object { oid: String, obj_type: String, body: Vec<u8> },
+}
+
+/// Read one `git cat-file --batch` response. Returns `None` on EOF or a
+/// truncated object body/newline; returns `Ok(Missing)` for `<spec> missing` /
+/// `ambiguous` error lines.
+fn read_cat_file_entry<R: BufRead>(reader: &mut R) -> Option<CatFileEntry> {
     let mut header_line = String::new();
     if reader.read_line(&mut header_line).unwrap_or(0) == 0 {
-        return false;
+        return None;
     }
     let header = header_line.trim_end();
+
+    // Success format: "<oid> <type> <size>", exactly 3 fields with a hex oid.
+    // Error formats are "<spec> missing", "<spec> ambiguous", etc., and echo
+    // the requested `<ref>:<path>` back, so a path with spaces in it can have
+    // any number of fields. Counting only "at least 3" read the error for a
+    // path like `a blob 5` as a 5-byte blob and desynchronized every
+    // response after it. Found by the `cat_file_batch` fuzz target. The spec
+    // always contains `:`, so it can never pass for an oid.
     let parts: Vec<&str> = header.split(' ').collect();
     let [oid, obj_type, size] = parts.as_slice() else {
-        return false;
+        return Some(CatFileEntry::Missing);
     };
-    if *obj_type != "commit" || oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return false;
+    if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Some(CatFileEntry::Missing);
     }
     let Ok(size) = size.parse::<u64>() else {
-        return false;
+        return Some(CatFileEntry::Missing);
     };
+
+    // Read the content bytes + trailing LF regardless of object type,
+    // to keep the stream in sync for subsequent responses. The buffer grows
+    // as bytes arrive rather than being allocated at the header's claimed
+    // size up front: `vec![0; size]` for a header claiming 56 GB aborted the
+    // process. Found by the `cat_file_batch` fuzz target.
     let mut body = Vec::new();
     if reader.by_ref().take(size).read_to_end(&mut body).is_err() || body.len() as u64 != size {
-        return false;
+        return None;
     }
     let mut trailing = [0u8; 1];
-    reader.read_exact(&mut trailing).is_ok()
+    if reader.read_exact(&mut trailing).is_err() {
+        return None;
+    }
+
+    Some(CatFileEntry::Object { oid: (*oid).to_string(), obj_type: (*obj_type).to_string(), body })
+}
+
+/// Verify and consume a leading `<oid> commit <size>\n<body>\n` entry from a
+/// `git cat-file --batch` stream. Returns the raw hash byte length (`oid.len() / 2`,
+/// 20 for SHA-1 or 32 for SHA-256) when the queried object resolved to a commit
+/// and its full body and trailing newline were read.
+pub(crate) fn verify_cat_file_commit_header<R: BufRead>(reader: &mut R) -> Option<usize> {
+    let CatFileEntry::Object { oid, obj_type, .. } = read_cat_file_entry(reader)? else {
+        return None;
+    };
+    if obj_type != "commit" || oid.len() < 2 || !oid.len().is_multiple_of(2) {
+        return None;
+    }
+    Some(oid.len() / 2)
+}
+
+/// Parse a raw git tree object (`<octal-mode> <name>\0<raw-oid>` repeated) and
+/// insert the [`TreeEntryMode`] for every entry name present in `wanted`.
+/// Returns `false` if the tree payload is malformed or truncated.
+fn collect_git_tree_modes<'a>(
+    tree_bytes: &[u8],
+    oid_byte_len: usize,
+    wanted: &HashMap<&[u8], &'a str>,
+    out: &mut HashMap<&'a str, TreeEntryMode>,
+) -> bool {
+    let mut rest = tree_bytes;
+    while !rest.is_empty() {
+        let Some(space) = rest.iter().position(|&b| b == b' ') else {
+            return false;
+        };
+        let mode_bytes = &rest[..space];
+        let after_space = &rest[space + 1..];
+        let Some(nul) = after_space.iter().position(|&b| b == 0) else {
+            return false;
+        };
+        let name_bytes = &after_space[..nul];
+        let after_nul = &after_space[nul + 1..];
+        if after_nul.len() < oid_byte_len {
+            return false;
+        }
+        if let Some(&full_path) = wanted.get(name_bytes) {
+            let Ok(mode_str) = std::str::from_utf8(mode_bytes) else {
+                return false;
+            };
+            out.insert(full_path, TreeEntryMode::from_git_mode(mode_str));
+        }
+        rest = &after_nul[oid_byte_len..];
+    }
+    true
+}
+
+/// Consume one `git cat-file --batch` tree response per parent directory in
+/// `parent_groups` and return the resolved [`TreeEntryMode`] for each requested
+/// path that exists in its parent tree. Returns `None` on stream truncation or
+/// a malformed tree object.
+pub(crate) fn read_cat_file_tree_modes<'a, R: BufRead>(
+    reader: &mut R,
+    parent_groups: &[(&str, HashMap<&[u8], &'a str>)],
+    oid_byte_len: usize,
+) -> Option<HashMap<&'a str, TreeEntryMode>> {
+    let mut modes = HashMap::new();
+    for (_, wanted) in parent_groups {
+        let entry = read_cat_file_entry(reader)?;
+        if let CatFileEntry::Object { obj_type, body, .. } = entry
+            && obj_type == "tree"
+            && !collect_git_tree_modes(&body, oid_byte_len, wanted, &mut modes)
+        {
+            return None;
+        }
+    }
+    Some(modes)
 }
 
 /// Read `git cat-file --batch` responses, one per requested path, in order.
@@ -103,74 +260,43 @@ pub(crate) fn read_cat_file_batch<R: BufRead>(
     reader: &mut R,
     file_paths: &[&str],
 ) -> HashMap<String, String> {
-    read_cat_file_batch_inner(reader, file_paths).0
-}
-
-/// Same as [`read_cat_file_batch`], returning `None` if the stream ends early
-/// or truncates a response body before all requested paths are read.
-pub(crate) fn read_cat_file_batch_complete<R: BufRead>(
-    reader: &mut R,
-    file_paths: &[&str],
-) -> Option<HashMap<String, String>> {
-    let (results, complete) = read_cat_file_batch_inner(reader, file_paths);
-    complete.then_some(results)
-}
-
-fn read_cat_file_batch_inner<R: BufRead>(
-    reader: &mut R,
-    file_paths: &[&str],
-) -> (HashMap<String, String>, bool) {
     let mut results = HashMap::with_capacity(file_paths.len());
-    let mut header_line = String::new();
-
     for &path in file_paths {
-        header_line.clear();
-        if reader.read_line(&mut header_line).unwrap_or(0) == 0 {
-            return (results, false);
-        }
-        let header = header_line.trim_end();
-
-        // Success format: "<oid> <type> <size>", exactly 3 fields with a hex oid.
-        // Error formats are "<spec> missing", "<spec> ambiguous", etc., and echo
-        // the requested `<ref>:<path>` back, so a path with spaces in it can have
-        // any number of fields. Counting only "at least 3" read the error for a
-        // path like `a blob 5` as a 5-byte blob and desynchronised every
-        // response after it. Found by the `cat_file_batch` fuzz target. The spec
-        // always contains `:`, so it can never pass for an oid.
-        let parts: Vec<&str> = header.split(' ').collect();
-        let [oid, obj_type, size] = parts.as_slice() else {
-            continue;
+        let Some(entry) = read_cat_file_entry(reader) else {
+            return results;
         };
-        if oid.is_empty() || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-
-        let size: u64 = match size.parse() {
-            Ok(n) => n,
-            Err(_) => continue,
-        };
-
-        // Read the content bytes + trailing LF regardless of object type,
-        // to keep the stream in sync for subsequent responses. The buffer grows
-        // as bytes arrive rather than being allocated at the header's claimed
-        // size up front: `vec![0; size]` for a header claiming 56 GB aborted the
-        // process. Found by the `cat_file_batch` fuzz target.
-        let mut content_buf = Vec::new();
-        let read = reader.by_ref().take(size).read_to_end(&mut content_buf);
-        if read.is_err() || content_buf.len() as u64 != size {
-            return (results, false);
-        }
-        let mut trailing = [0u8; 1];
-        if reader.read_exact(&mut trailing).is_err() {
-            return (results, false);
-        }
-
-        if *obj_type == "blob" {
-            results.insert(path.to_string(), String::from_utf8_lossy(&content_buf).into_owned());
+        if let CatFileEntry::Object { obj_type, body, .. } = entry
+            && obj_type == "blob"
+        {
+            results.insert(path.to_string(), String::from_utf8_lossy(&body).into_owned());
         }
     }
+    results
+}
 
-    (results, true)
+/// Read `git cat-file --batch` responses for `file_paths`, deciding each path's
+/// historical text via [`historical_content_for_mode`] using the tree modes
+/// parsed by [`read_cat_file_tree_modes`]. Returns `None` if the stream ends
+/// early or truncates a response body.
+pub(crate) fn read_cat_file_batch_with_modes<R: BufRead>(
+    reader: &mut R,
+    file_paths: &[&str],
+    modes: &HashMap<&str, TreeEntryMode>,
+) -> Option<HashMap<String, String>> {
+    let mut results = HashMap::with_capacity(file_paths.len());
+    for &path in file_paths {
+        let entry = read_cat_file_entry(reader)?;
+        let blob_content = match entry {
+            CatFileEntry::Object { obj_type, body, .. } if obj_type == "blob" => {
+                Some(String::from_utf8_lossy(&body).into_owned())
+            }
+            _ => None,
+        };
+        if let Some(content) = historical_content_for_mode(modes.get(path).copied(), blob_content) {
+            results.insert(path.to_string(), content);
+        }
+    }
+    Some(results)
 }
 
 #[cfg(test)]
@@ -237,19 +363,147 @@ mod tests {
     fn cat_file_batch_stops_at_a_truncated_body() {
         let got = read_cat_file_batch(&mut &b"abc blob 10\nshort"[..], &["a", "b"]);
         assert!(got.is_empty());
-        assert!(read_cat_file_batch_complete(&mut &b"abc blob 10\nshort"[..], &["a"]).is_none());
+        let modes = HashMap::from([("a", TreeEntryMode::RegularFile)]);
+        assert!(
+            read_cat_file_batch_with_modes(&mut &b"abc blob 10\nshort"[..], &["a"], &modes)
+                .is_none()
+        );
     }
 
     #[test]
-    fn verify_commit_header_accepts_commits_and_rejects_missing_or_wrong_types() {
+    fn verify_commit_header_returns_hash_length_and_rejects_missing_or_wrong_types() {
         let valid = b"abcdef1234 commit 4\nbody\n123456 blob 2\nhi\n";
         let mut cursor = std::io::Cursor::new(&valid[..]);
-        assert!(verify_cat_file_commit_header(&mut cursor));
-        let blobs = read_cat_file_batch_complete(&mut cursor, &["f.txt"]).unwrap();
+        assert_eq!(verify_cat_file_commit_header(&mut cursor), Some(5));
+        let modes = HashMap::from([("f.txt", TreeEntryMode::RegularFile)]);
+        let blobs = read_cat_file_batch_with_modes(&mut cursor, &["f.txt"], &modes).unwrap();
         assert_eq!(blobs.get("f.txt").map(String::as_str), Some("hi"));
 
-        assert!(!verify_cat_file_commit_header(&mut &b"abcdef missing\n"[..]));
-        assert!(!verify_cat_file_commit_header(&mut &b"abcdef tree 2\nhi\n"[..]));
-        assert!(!verify_cat_file_commit_header(&mut &b"abcdef commit 10\nshort"[..]));
+        let sha1 = format!("{} commit 0\n\n", "a".repeat(40));
+        assert_eq!(verify_cat_file_commit_header(&mut sha1.as_bytes()), Some(20));
+        let sha256 = format!("{} commit 0\n\n", "b".repeat(64));
+        assert_eq!(verify_cat_file_commit_header(&mut sha256.as_bytes()), Some(32));
+
+        assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef missing\n"[..]), None);
+        assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef tree 2\nhi\n"[..]), None);
+        assert_eq!(verify_cat_file_commit_header(&mut &b"abcdef commit 10\nshort"[..]), None);
+        assert_eq!(verify_cat_file_commit_header(&mut &b"abc commit 0\n\n"[..]), None);
+    }
+
+    #[test]
+    fn historical_content_for_mode_decides_each_entry_kind() {
+        assert_eq!(
+            historical_content_for_mode(Some(TreeEntryMode::RegularFile), Some("body".to_string())),
+            Some("body".to_string())
+        );
+        assert_eq!(historical_content_for_mode(Some(TreeEntryMode::RegularFile), None), None);
+        assert_eq!(
+            historical_content_for_mode(
+                Some(TreeEntryMode::Symlink),
+                Some("target.txt".to_string())
+            ),
+            Some(String::new())
+        );
+        assert_eq!(
+            historical_content_for_mode(Some(TreeEntryMode::Symlink), None),
+            Some(String::new())
+        );
+        assert_eq!(
+            historical_content_for_mode(Some(TreeEntryMode::Directory), Some("x".to_string())),
+            None
+        );
+        assert_eq!(
+            historical_content_for_mode(Some(TreeEntryMode::Submodule), Some("x".to_string())),
+            None
+        );
+        assert_eq!(
+            historical_content_for_mode(Some(TreeEntryMode::Other), Some("x".to_string())),
+            None
+        );
+        assert_eq!(historical_content_for_mode(None, Some("x".to_string())), None);
+    }
+
+    #[test]
+    fn split_parent_and_name_handles_root_nested_and_invalid_paths() {
+        assert_eq!(split_parent_and_name("a.txt"), Some(("", "a.txt")));
+        assert_eq!(split_parent_and_name("-dash.txt"), Some(("", "-dash.txt")));
+        assert_eq!(split_parent_and_name("a:b/c~1.txt"), Some(("a:b", "c~1.txt")));
+        assert_eq!(split_parent_and_name(""), None);
+        assert_eq!(split_parent_and_name("/abs.txt"), None);
+        assert_eq!(split_parent_and_name("dir/"), None);
+        assert_eq!(split_parent_and_name("a//b.txt"), None);
+        assert_eq!(split_parent_and_name("./a.txt"), None);
+        assert_eq!(split_parent_and_name("../a.txt"), None);
+    }
+
+    #[test]
+    fn read_cat_file_tree_modes_parses_sha1_and_sha256_and_filters_symlinks() {
+        let mut tree = Vec::new();
+        for (mode, name) in [
+            ("100644", "reg.txt"),
+            ("100755", "exec.sh"),
+            ("120000", "link"),
+            ("40000", "sub"),
+            ("160000", "mod"),
+        ] {
+            tree.extend_from_slice(mode.as_bytes());
+            tree.push(b' ');
+            tree.extend_from_slice(name.as_bytes());
+            tree.push(0);
+            tree.extend_from_slice(&[0xab; 20]);
+        }
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(format!("{} tree {}\n", "1".repeat(40), tree.len()).as_bytes());
+        stream.extend_from_slice(&tree);
+        stream.push(b'\n');
+        // Second parent dir was replaced by a blob (not a tree), third is missing.
+        stream.extend_from_slice(format!("{} blob 3\nfoo\n", "2".repeat(40)).as_bytes());
+        stream.extend_from_slice(b"deadbeef:missing_dir missing\n");
+
+        let root_wanted = HashMap::from([
+            (b"reg.txt".as_slice(), "reg.txt"),
+            (b"exec.sh".as_slice(), "exec.sh"),
+            (b"link".as_slice(), "link"),
+            (b"sub".as_slice(), "sub"),
+            (b"mod".as_slice(), "mod"),
+        ]);
+        let blob_parent = HashMap::from([(b"x.txt".as_slice(), "was_blob/x.txt")]);
+        let missing_parent = HashMap::from([(b"y.txt".as_slice(), "missing_dir/y.txt")]);
+        let groups =
+            [("", root_wanted), ("was_blob", blob_parent), ("missing_dir", missing_parent)];
+
+        let modes = read_cat_file_tree_modes(&mut stream.as_slice(), &groups, 20).unwrap();
+        assert_eq!(modes.get("reg.txt"), Some(&TreeEntryMode::RegularFile));
+        assert_eq!(modes.get("exec.sh"), Some(&TreeEntryMode::RegularFile));
+        assert_eq!(modes.get("link"), Some(&TreeEntryMode::Symlink));
+        assert_eq!(modes.get("sub"), Some(&TreeEntryMode::Directory));
+        assert_eq!(modes.get("mod"), Some(&TreeEntryMode::Submodule));
+        assert!(!modes.contains_key("was_blob/x.txt"));
+        assert!(!modes.contains_key("missing_dir/y.txt"));
+
+        // Verify SHA-256 (32-byte raw OID) tree parsing too.
+        let mut tree256 = Vec::new();
+        tree256.extend_from_slice(b"120000 sym\0");
+        tree256.extend_from_slice(&[0xcd; 32]);
+        let mut s256 = Vec::new();
+        s256.extend_from_slice(format!("{} tree {}\n", "3".repeat(64), tree256.len()).as_bytes());
+        s256.extend_from_slice(&tree256);
+        s256.push(b'\n');
+        let g256 = [("", HashMap::from([(b"sym".as_slice(), "sym")]))];
+        let m256 = read_cat_file_tree_modes(&mut s256.as_slice(), &g256, 32).unwrap();
+        assert_eq!(m256.get("sym"), Some(&TreeEntryMode::Symlink));
+
+        // Verify read_cat_file_batch_with_modes strips symlink target text.
+        let batch_stream = b"aaaa blob 5\nhello\nbbbb blob 10\ntarget.txt\ncccc tree 0\n\n";
+        let got = read_cat_file_batch_with_modes(
+            &mut &batch_stream[..],
+            &["reg.txt", "link", "sub"],
+            &modes,
+        )
+        .unwrap();
+        assert_eq!(got.get("reg.txt").map(String::as_str), Some("hello"));
+        assert_eq!(got.get("link").map(String::as_str), Some(""));
+        assert!(!got.contains_key("sub"));
     }
 }

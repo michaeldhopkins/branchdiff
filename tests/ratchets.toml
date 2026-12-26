@@ -13,7 +13,7 @@ untriaged_exclude_re = 14
 "src/diff/algorithm.rs" = 437
 "src/main.rs" = 1059
 "src/ui/diff_view.rs" = 942
-"src/vcs/jj.rs" = 874
+"src/vcs/jj.rs" = 861
 
 # clippy.toml thresholds still above clippy default; each may only move toward it.
 [pinned_thresholds]
