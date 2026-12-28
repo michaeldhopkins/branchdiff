@@ -8,6 +8,8 @@
 # cargo-mutants scratch output. The config in .cargo/mutants.toml IS committed.
 mutants.out/
 mutants.out.old/
+# The verdict scripts/mutants-run.sh writes for each run.
+/mutants-run-status.txt
 
 # Fuzzing. The canonical corpus lives in the fuzz burst's GitHub Actions cache, not
 # in git: it grows without bound and is regenerable. The hand-written `seed-*`
