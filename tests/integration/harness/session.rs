@@ -5,14 +5,15 @@
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 use vt100::Parser;
 
-const TERM_ROWS: u16 = 40;
-const TERM_COLS: u16 = 120;
+const TERM_ROWS: NonZeroU16 = NonZeroU16::new(40).expect("rows are not zero");
+const TERM_COLS: NonZeroU16 = NonZeroU16::new(120).expect("columns are not zero");
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The query every terminal answers, and the answer ("terminal OK").
@@ -57,7 +58,12 @@ impl TuiSession {
         let pty_system = native_pty_system();
 
         let pair = pty_system
-            .openpty(PtySize { rows: TERM_ROWS, cols: TERM_COLS, pixel_width: 0, pixel_height: 0 })
+            .openpty(PtySize {
+                rows: TERM_ROWS.get(),
+                cols: TERM_COLS.get(),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
             .expect("failed to open pty");
 
         let mut cmd = CommandBuilder::new("branchdiff");

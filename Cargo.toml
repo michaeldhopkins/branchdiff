@@ -54,8 +54,8 @@ criterion = { version = "0.8", features = ["html_reports"] }
 dhat = "0.3"
 
 # TUI integration testing
-portable-pty = "0.8"
-vt100 = "0.15"
+portable-pty = "0.9"
+vt100 = "0.18"
 insta = "1.40"
 
 # Asset generation (man pages, shell completions)
