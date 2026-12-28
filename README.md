@@ -164,7 +164,7 @@ The benchmark simulates scrolling, file navigation, and view mode changes while 
 | `Ctrl+u` / `PgUp` | Page up |
 | `g` / `Home` | Go to top |
 | `G` / `End` | Go to bottom |
-| `c` | Cycle view mode (context → changes → full; jj adds commit → bookmark) |
+| `c` | Cycle view mode (context → full; in jj: context → commit → bookmark → full) |
 | `m` | Toggle diff base (fork-point / trunk tip) |
 | `r` | Refresh |
 | `e` | Open current file in your editor (`$VISUAL`/`$EDITOR`, then git/jj config, else OS default) |
