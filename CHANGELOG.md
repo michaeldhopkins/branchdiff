@@ -21,6 +21,7 @@
 
 - Scan every push and pull request for secrets with gitleaks
 - *(release)* 0.81.1
+
 ## [0.81.0] - 2026-12-23
 
 ### Features
