@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use crate::diff::{FileDiff, LineSource};
 use crate::file_list::{self, FileEntry, FileStatus};
 use crate::vcs::jj::JjVcs;
-use crate::vcs::jj::tests::jj_available;
+use crate::vcs::jj::tests::{add_workspace, jj_available};
 use crate::vcs::{Vcs, VcsOptions};
 
 fn jj(repo: &Path, args: &[&str]) {
@@ -184,7 +184,7 @@ fn symlinks_in_colocated_repo_never_leak_link_targets_or_phantom_deletions() {
 fn assert_secondary_workspace_symlinks(repo: &Path, forbidden: &[&str]) {
     let tmp_ws = tempfile::tempdir().expect("ws tempdir");
     let ws_dir = tmp_ws.path().join("secondary");
-    jj(repo, &["workspace", "add", "-r", "@-", &ws_dir.to_string_lossy()]);
+    add_workspace(repo, &ws_dir);
     let ws_vcs = JjVcs::new(ws_dir).unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     let ws_refresh = ws_vcs.refresh(&cancel).unwrap();
@@ -257,7 +257,7 @@ fn clean_secondary_workspace_and_non_colocated_repo_with_symlinks_have_no_phanto
 
     let tmp_ws = tempfile::tempdir().expect("ws tempdir");
     let ws_dir = tmp_ws.path().join("secondary");
-    jj(tmp_primary.path(), &["workspace", "add", &ws_dir.to_string_lossy()]);
+    add_workspace(tmp_primary.path(), &ws_dir);
     assert_clean_symlink_workspace(&ws_dir, "clean secondary workspace");
 
     // Case 2: Clean `--no-colocate` repo

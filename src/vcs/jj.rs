@@ -1275,6 +1275,25 @@ mod tests {
         Command::new("jj").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
+    /// Adds a workspace beside `repo`'s own, on the same parent. The parent is
+    /// named because jj 0.48 otherwise starts from the nearest immutable commit,
+    /// which in a fresh repository is the empty root.
+    pub(super) fn add_workspace(repo: &Path, ws: &Path) {
+        let output = Command::new("jj")
+            .args(["workspace", "add", "-r", "@-"])
+            .arg(ws)
+            .current_dir(repo)
+            .env("JJ_USER", "Test")
+            .env("JJ_EMAIL", "test@example.com")
+            .output()
+            .expect("spawn jj");
+        assert!(
+            output.status.success(),
+            "jj workspace add failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn test_jj_refresh_detects_modified_file() {
         if !jj_available() {
@@ -3459,11 +3478,7 @@ mod tests {
         Command::new("jj").args(["commit", "-m", "base"]).current_dir(&main_repo).output().unwrap();
 
         let ws = root.join("ws1");
-        Command::new("jj")
-            .args(["workspace", "add", "--name", "ws1", ws.to_str().unwrap()])
-            .current_dir(&main_repo)
-            .output()
-            .unwrap();
+        add_workspace(&main_repo, &ws);
 
         // Replicate the git worktree plumbing `workon` plants beside the workspace.
         let wt_git_dir = main_repo.join(".git/worktrees/ws1");
@@ -3738,11 +3753,7 @@ mod tests {
         // A secondary workspace has no `.git` of its own, so it is the disk-walk
         // path — this is what `workon`-style checkouts land on.
         let ws = root.path().join("ws");
-        Command::new("jj")
-            .args(["workspace", "add", "--name", "ws", ws.to_str().unwrap()])
-            .current_dir(&main_repo)
-            .output()
-            .unwrap();
+        add_workspace(&main_repo, &ws);
 
         // A fresh Vcs = a cold cache, exactly like a one-shot --print.
         let vcs = JjVcs::new(ws.clone()).unwrap();
@@ -3788,11 +3799,7 @@ mod tests {
         Command::new("jj").args(["commit", "-m", "base"]).current_dir(&main_repo).output().unwrap();
 
         let ws = root.path().join("ws");
-        Command::new("jj")
-            .args(["workspace", "add", "--name", "ws", ws.to_str().unwrap()])
-            .current_dir(&main_repo)
-            .output()
-            .unwrap();
+        add_workspace(&main_repo, &ws);
 
         // Over jj's default 1MiB snapshot limit: jj refuses it and leaves it untracked.
         std::fs::write(ws.join("big.txt"), "a".repeat(2 * 1024 * 1024)).unwrap();
@@ -3837,11 +3844,7 @@ mod tests {
         std::fs::write(main_repo.join("b.txt"), "b\n").unwrap();
         Command::new("jj").args(["commit", "-m", "base"]).current_dir(&main_repo).output().unwrap();
         let ws = root.path().join("ws");
-        Command::new("jj")
-            .args(["workspace", "add", "--name", "ws", ws.to_str().unwrap()])
-            .current_dir(&main_repo)
-            .output()
-            .unwrap();
+        add_workspace(&main_repo, &ws);
 
         let vcs = JjVcs::new(ws.clone()).unwrap();
         assert!(!vcs.is_colocated(), "fixture must exercise the disk-walk path");
@@ -3877,11 +3880,7 @@ mod tests {
         }
         Command::new("jj").args(["commit", "-m", "base"]).current_dir(&main_repo).output().unwrap();
         let ws = root.path().join("ws");
-        Command::new("jj")
-            .args(["workspace", "add", "--name", "ws", ws.to_str().unwrap()])
-            .current_dir(&main_repo)
-            .output()
-            .unwrap();
+        add_workspace(&main_repo, &ws);
 
         let vcs = JjVcs::new(ws.clone()).unwrap();
         assert!(!vcs.is_colocated(), "fixture must exercise the disk-walk path");

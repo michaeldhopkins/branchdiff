@@ -392,7 +392,7 @@ mod tests {
     use std::process::Command;
 
     use super::super::tests::{
-        jj_available, jj_out, setup_orphaned_after_abandon, setup_repo_with_remote,
+        add_workspace, jj_available, jj_out, setup_orphaned_after_abandon, setup_repo_with_remote,
     };
 
     use super::*;
@@ -652,7 +652,7 @@ mod tests {
     fn assert_secondary_workspace_batches_git_reads(repo: &Path, log_path: &Path) {
         let ws_parent = tempfile::tempdir().unwrap();
         let ws_dir = ws_parent.path().join("secondary");
-        jj(repo, &["workspace", "add", &ws_dir.to_string_lossy()]);
+        add_workspace(repo, &ws_dir);
         std::fs::write(ws_dir.join("edit_a.txt"), "a1\nws-edit-a\n").unwrap();
         std::fs::write(ws_dir.join("edit_b.txt"), "b1\nws-edit-b\n").unwrap();
         std::fs::write(ws_dir.join("edit_c.txt"), "c1\nws-edit-c\n").unwrap();
