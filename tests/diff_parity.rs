@@ -719,7 +719,8 @@ fn jj_non_colocated_and_secondary_workspace_round_trip() {
     );
 
     // Secondary workspace (`jj workspace add`) resolves shared repo and leaves op log untouched.
-    run_jj(&non_colocated, &home, &jj_cfg, &["workspace", "add", "../ws2"]);
+    // `-r @-` because jj 0.48 changed the default parent to the nearest immutable commit.
+    run_jj(&non_colocated, &home, &jj_cfg, &["workspace", "add", "-r", "@-", "../ws2"]);
     let ws2 = tmp.path().join("ws2");
     std::fs::write(ws2.join("ws_file.txt"), "workspace edit\n").unwrap();
     let op_before = jj_op_ids(&ws2, &home, &jj_cfg);
@@ -1488,7 +1489,7 @@ fn jj_workspaces_and_git_worktrees_show_edits_jj_has_not_recorded() {
     }
     let (tmp, home, cfg, repo) = init_jj_repo();
     // A second jj workspace of a colocated repository has no `.git` of its own.
-    run_jj(&repo, &home, &cfg, &["workspace", "add", "../second"]);
+    run_jj(&repo, &home, &cfg, &["workspace", "add", "-r", "@-", "../second"]);
     let second = tmp.path().join("second");
     std::fs::write(second.join("a.txt"), "unrecorded\n").unwrap();
     let patch = String::from_utf8(run_branchdiff_diff(&second, &home, &[])).unwrap();
