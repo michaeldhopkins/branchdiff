@@ -98,6 +98,70 @@ fn load_main_origin_changelog(repo_root: &Path) -> Option<String> {
     None
 }
 
+fn run_in(repo: &Path, program: &str, args: &[&str]) -> String {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap_or_else(|e| panic!("spawn {program}: {e}"));
+    assert!(
+        output.status.success(),
+        "{program} {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("utf-8 output")
+}
+
+/// git-cliff drops the template's last line unless it is empty, and CI does not
+/// install git-cliff, so this is what guards the rule there.
+#[test]
+fn cliff_body_ends_with_an_empty_line() {
+    let config = include_str!("../cliff.toml");
+    assert!(
+        config.contains("{% endfor %}\n\n\"\"\""),
+        "cliff.toml `body` must end in a blank line"
+    );
+}
+
+#[test]
+fn git_cliff_puts_a_blank_line_before_every_release_heading() {
+    if !Command::new("git-cliff").arg("--version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: git-cliff is not installed");
+        return;
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let repo = temp.path();
+    run_in(repo, "git", &["init", "--quiet"]);
+    // `cliff.toml` drops commits with no paths, so each one writes a file.
+    for (message, tag) in
+        [("feat: first", Some("v0.1.0")), ("fix: second", Some("v0.2.0")), ("fix: third", None)]
+    {
+        std::fs::write(repo.join("file"), message).expect("write");
+        run_in(repo, "git", &["add", "file"]);
+        run_in(repo, "git", &["commit", "--quiet", "-m", message]);
+        if let Some(tag) = tag {
+            run_in(repo, "git", &["tag", tag]);
+        }
+    }
+
+    let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("cliff.toml");
+    let changelog = run_in(repo, "git-cliff", &["--config", config.to_str().expect("utf-8 path")]);
+
+    let lines: Vec<&str> = changelog.lines().collect();
+    let headings: Vec<usize> = (1..lines.len()).filter(|&i| lines[i].starts_with("## [")).collect();
+    assert_eq!(headings.len(), 2, "expected two released sections:\n{changelog}");
+    for i in headings {
+        assert!(lines[i - 1].is_empty(), "no blank line before `{}`:\n{changelog}", lines[i]);
+    }
+    verify_changelog(None, &changelog).expect("generated changelog passes the changelog check");
+}
+
 #[test]
 fn changelog_retains_all_released_sections_from_main_origin() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
