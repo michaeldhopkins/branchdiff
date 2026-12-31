@@ -271,13 +271,31 @@ mod tests {
         Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().unwrap().success()
     }
 
+    /// Writes an executable script that this process never holds open for writing. Were it
+    /// to, a child forked by a test on another thread could inherit the handle, and Linux
+    /// refuses to run a file someone has open for writing ("Text file busy").
+    fn write_executable(path: &Path, script: &str) {
+        let source = path.with_extension("source");
+        std::fs::write(&source, script).unwrap();
+        let installed =
+            Command::new("install").args(["-m", "755"]).arg(&source).arg(path).status().unwrap();
+        assert!(installed.success(), "install {}: {installed}", path.display());
+    }
+
+    #[test]
+    fn an_executable_script_is_installed_whole_and_runnable() {
+        let dir = TempDir::new().unwrap();
+        let script = dir.path().join("script");
+        write_executable(&script, "#!/bin/sh\nexit 7\n");
+        assert_eq!(std::fs::metadata(&script).unwrap().permissions().mode() & 0o777, 0o755);
+        assert_eq!(Command::new(&script).status().unwrap().code(), Some(7));
+    }
+
     #[test]
     fn a_browser_that_never_answers_fails_at_the_deadline_and_is_killed() {
         let dir = TempDir::new().unwrap();
         let stub = dir.path().join("hung-chrome");
-        std::fs::write(&stub, "#!/bin/sh\necho $$ > \"$(dirname \"$0\")/pid\"\nexec sleep 300\n")
-            .unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&stub, "#!/bin/sh\necho $$ > \"$(dirname \"$0\")/pid\"\nexec sleep 300\n");
 
         let started = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
