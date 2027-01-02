@@ -127,6 +127,23 @@ fn uniform(speed: f64) -> (BTreeMap<String, u64>, BTreeMap<String, f64>) {
 }
 
 #[test]
+fn context_on_the_fast_ci_runner_passes_but_a_regression_fails() {
+    let id = "context_mode/build_context_lines/1k_lines";
+    let text = include_str!("../benches/baselines.toml");
+    // Run 52979698641 printed a Criterion estimate and a rounded suite speed.
+    // Recreate that mix without pretending the log contains the raw medians.
+    let estimate = 44_121.0;
+    let (mut pins, mut measurements) = uniform(0.68);
+    measurements.insert(id.to_owned(), estimate);
+    pins.insert(id.to_owned(), recorded_pins(text, PinSource::Reference)[id]);
+    assert_eq!(violations(&pins, &measurements).len(), 1);
+    pins.insert(id.to_owned(), recorded_pins(text, PinSource::Ci)[id]);
+    assert!(violations(&pins, &measurements).is_empty());
+    measurements.insert(id.to_owned(), estimate * 2.0);
+    assert_eq!(violations(&pins, &measurements).len(), 1);
+}
+
+#[test]
 fn a_machine_uniformly_slower_or_faster_passes() {
     for speed in [0.3, 1.0, 4.0] {
         let (pin, got) = uniform(speed);

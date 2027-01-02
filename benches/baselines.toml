@@ -112,6 +112,10 @@ id = "context_mode/build_context_lines/1k_lines"
 max_blocks = 1024
 max_bytes = 238072
 ref_median_ns = 31157
+# Ubuntu 26.04 Criterion estimates for runs 51922781568, 52297387005 and
+# 52979698641 were 56864, 57818 and 44121 ns. Even the fastest failed
+# against the Mac pin when the suite speed ratio dropped to 0.68.
+ci_median_ns = 44121
 
 [[bench]]
 id = "context_mode/build_context_lines/10k_lines"

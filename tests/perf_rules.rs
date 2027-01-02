@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 /// Benches that may carry a `ci_median_ns`. A CI pin is the lowest Criterion
 /// estimate seen on the CI runners, so an id is added only together with the CI
-/// run ids that measured it. Evidence for the current five is the header of
+/// run ids that measured it. The 1k context record cites its runs. The rest are in the header of
 /// `benches/baselines.toml`: html/render/50_lines, html/render/200_lines and
 /// html/render/500_lines from CI runs 43272055235, 41848995611, 41363441341,
 /// 40863237322 and 40129949646; refresh/head/500f_25c from run 43272055235;
@@ -26,7 +26,8 @@ use std::path::PathBuf;
 /// 45615145724, 45635431715, 45809496970, 46220045878 and 46224080141, then
 /// tightened back to ref_median_ns (310014 ns, 1.00x) after optimizing
 /// build_context_lines_with_mapping.
-const CI_PINNED_BENCHES: [&str; 5] = [
+const CI_PINNED_BENCHES: [&str; 6] = [
+    "context_mode/build_context_lines/1k_lines",
     "context_mode/build_context_lines/10k_lines",
     "html/render/50_lines",
     "html/render/200_lines",
@@ -35,7 +36,7 @@ const CI_PINNED_BENCHES: [&str; 5] = [
 ];
 
 /// A `ci_median_ns` may be at most this many times its `ref_median_ns`.
-/// The committed ratios are 1.43, 2.69, 3.08, 4.35 and 1.00. 6x leaves room above
+/// The committed ratios range from 1.00 to 4.35. 6x leaves room above
 /// 4.35x, and a 100x pin fails.
 const CI_PIN_MAX_RATIO: u64 = 6;
 
@@ -321,10 +322,11 @@ fn navigation_floors_include_the_span_stage() {
 }
 
 #[test]
-fn the_ci_pinned_set_is_the_five_measured_benches_and_the_committed_pins_fit_the_cap() {
+fn the_ci_pinned_set_is_the_measured_benches_and_the_committed_pins_fit_the_cap() {
     assert_eq!(
         CI_PINNED_BENCHES,
         [
+            "context_mode/build_context_lines/1k_lines",
             "context_mode/build_context_lines/10k_lines",
             "html/render/50_lines",
             "html/render/200_lines",
